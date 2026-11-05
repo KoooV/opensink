@@ -134,6 +134,17 @@ class LocalEventRejected extends SyncError {
   String toString() => 'LocalEventRejected($cause)';
 }
 
+/// У автора уже максимум pending-событий (членство ещё неизвестно).
+class PendingAuthorQuotaExceeded extends SyncError {
+  const PendingAuthorQuotaExceeded(this.authorId, this.limit);
+  final String authorId;
+  final int limit;
+
+  @override
+  String toString() =>
+      'PendingAuthorQuotaExceeded(author=$authorId, limit=$limit)';
+}
+
 /// Автор превысил ingress-лимит событий за окно.
 class AuthorRateLimited extends SyncError {
   const AuthorRateLimited(this.authorId, this.limit, this.windowMs);

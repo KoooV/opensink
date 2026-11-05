@@ -33,9 +33,10 @@
 - core_sync: `compactChatMarks` (максимум по (hlc,id) на ключ read/reactions), проекция не меняется, замер 2000+2000 событий → 1496+50; guard ingress 240/10 с; 87 тестов.
 - core_sync poll 2026-11-05 (ревью): ключ компакции с groupId, rate после dedup/prev, pending в окне, солицитованный обход по groupId/hlc/бюджету 1024, `defaultBlobGroupQuotaBytes` в DI; 8 тестов poll, core_sync зелёные.
 - core_storage/core_sync: реестр компакции DESIGN §9 (schema v10, `compacted_events`, атомарный `supersede`, DELETE только по реестру, ingest отсекает compacted id после подписи); core_storage 100, core_sync зелёные. Открыто: компакция после записи, сводки с реестром, квоты, замер.
+- core_sync: квота pending на автора (64, `PendingAuthorQuotaExceeded`), вытеснение от автора с наибольшей очередью, индекс пересобирается по таймлайну при membership; core_sync 120 (без slow) + sim зелёные, core_group зелёный.
 ## Дальше
 - `core_group/app`: ACK доставки sender key и groupId для уже полученных чанков.
-- core_sync: квота pending на автора; /design membership по HLC (poll 2026-11-05).
+- core_sync: /design membership по HLC: откат HLC удалённым членом (блокер poll 2026-11-05). Квота pending на автора и пересчёт индекса по таймлайну сделаны (`pending_quota_membership_test` 7/7).
 - `core_sync`: superseded-маркеры read/reaction удаляются при приёме (`supersedeChatMarksFor`, O(n) по группе); `superseded_compaction_test` 7/7. Открыто: квоты по замеру и per-author LRU (нужен /design и замер), индекс по ключу; poll: компакт при приёме = duplicate.
 ## Открытые вопросы
 - Legacy GroupState; trusted time (Q36); аутентификация снапшота и fingerprints; ротация GroupSecret при удалении; Q39 (ротация); sender-key G-25…G-35; compaction: сброшенные id и tombstones, длина emoji в ключе (Low).

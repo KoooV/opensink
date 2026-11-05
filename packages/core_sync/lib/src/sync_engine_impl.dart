@@ -17,6 +17,9 @@ import 'link.dart';
 import 'projection.dart';
 import 'sync_event.dart';
 
+/// Квота pending-событий одного автора до появления его membership.
+const int defaultMaxPendingPerAuthor = 64;
+
 /// Реализация SyncEngine: HLC, приём, anti-entropy, gossip и приоритетная
 /// загрузка каналов.
 class SyncEngineImpl implements SyncEngine {
@@ -31,6 +34,7 @@ class SyncEngineImpl implements SyncEngine {
     this.maxGossipHops = 4,
     this.maxSeenEvents = 20000,
     this.maxPendingEvents = 2048,
+    this.maxPendingPerAuthor = defaultMaxPendingPerAuthor,
     this.maxUnpinnedGroupEvents = 512,
     this.maxOutboundQueue = 2048,
     this.maxEventsPerAuthorPerWindow = 240,
@@ -63,6 +67,9 @@ class SyncEngineImpl implements SyncEngine {
   final int maxGossipHops;
   final int maxSeenEvents;
   final int maxPendingEvents;
+
+  /// Максимум pending-событий одного автора (по всем группам).
+  final int maxPendingPerAuthor;
   final int maxUnpinnedGroupEvents;
   final int maxOutboundQueue;
   final int maxEventsPerAuthorPerWindow;
@@ -520,7 +527,7 @@ class SyncEngineImpl implements SyncEngine {
       case IngestOutcome.inserted:
         _seen[id] = true;
         _trimSeen();
-        _addToIndex(event);
+        _indexAccepted(event);
         _clock.observe(event.hlc);
         _changes.add(null);
         await _retryPending(event.groupId);
@@ -530,6 +537,14 @@ class SyncEngineImpl implements SyncEngine {
         _addToIndex(event);
         _clock.observe(event.hlc);
       case IngestOutcome.pending:
+        if (_pendingCountFor(event.authorId.value) >= maxPendingPerAuthor) {
+          return Err(
+            PendingAuthorQuotaExceeded(
+              event.authorId.value,
+              maxPendingPerAuthor,
+            ),
+          );
+        }
         await _persistPending(event);
         _pending[id] = event;
         await _trimPending();
@@ -565,7 +580,7 @@ class SyncEngineImpl implements SyncEngine {
               await _deletePending(event.id.value);
               _seen[event.id.value] = true;
               _trimSeen();
-              _addToIndex(event);
+              _indexAccepted(event);
               _clock.observe(event.hlc);
               _changes.add(null);
               accepted.add(event);
@@ -631,12 +646,11 @@ class SyncEngineImpl implements SyncEngine {
   /// корня, в набор не попадают.
   void _reindexGroup(GroupId groupId, Iterable<SyncEvent> source) {
     final trusted = _trustedRoots[groupId];
-    if (trusted == null) return;
     final sorted = source.toList()..sort(_compare);
     final set = SplayTreeSet<SyncEvent>(_compare);
     for (final event in sorted) {
       if (event.kind == SyncEventKind.groupCreated) {
-        if (event.id.value != trusted.value) continue;
+        if (trusted != null && event.id.value != trusted.value) continue;
       } else if (_membershipEvaluator.evaluate(event, set) !=
           MembershipStatus.member) {
         continue;
@@ -714,18 +728,24 @@ class SyncEngineImpl implements SyncEngine {
       if (_checkRoot(event) != null) continue;
       _pending[record.id] = event;
     }
-    final trusted = _trustedRoots[groupId];
-    if (trusted != null) {
-      _reindexGroup(groupId, loaded);
+    // Индекс пересобирается по полному таймлайну, как и после приёма
+    // membership-события, чтобы состояние не зависело от порядка прихода.
+    _reindexGroup(groupId, loaded);
+    if (_trustedRoots[groupId] != null) {
       await _prunePending(groupId, loaded);
-    } else {
-      for (final event in loaded) {
-        _addToIndex(event);
-      }
     }
     _loadedGroups.add(groupId);
     _groupIds.add(groupId);
     await _retryPending(groupId);
+  }
+
+  /// Добавляет принятое событие в индекс. Membership-событие меняет права
+  /// уже известных событий, поэтому индекс группы пересобирается целиком.
+  void _indexAccepted(SyncEvent event) {
+    _addToIndex(event);
+    if (isMembershipKind(event.kind)) {
+      _reindexGroup(event.groupId, _events[event.groupId] ?? const <SyncEvent>[]);
+    }
   }
 
   void _addToIndex(SyncEvent event) {
@@ -1027,11 +1047,35 @@ class SyncEngineImpl implements SyncEngine {
     }
   }
 
+  int _pendingCountFor(String authorId) {
+    var count = 0;
+    for (final event in _pending.values) {
+      if (event.authorId.value == authorId) count++;
+    }
+    return count;
+  }
+
+  /// Вытесняет самое старое pending автора с наибольшей очередью, чтобы
+  /// флуд одного автора не выбивал единичные легитимные события.
   Future<void> _trimPending() async {
     while (_pending.length > maxPendingEvents) {
-      final id = _pending.keys.first;
-      _pending.remove(id);
-      await _deletePending(id);
+      final counts = <String, int>{};
+      for (final event in _pending.values) {
+        counts[event.authorId.value] = (counts[event.authorId.value] ?? 0) + 1;
+      }
+      String? victimAuthor;
+      var best = 0;
+      counts.forEach((author, count) {
+        if (count > best) {
+          best = count;
+          victimAuthor = author;
+        }
+      });
+      final victim = _pending.values.firstWhere(
+        (event) => event.authorId.value == victimAuthor,
+      );
+      _pending.remove(victim.id.value);
+      await _deletePending(victim.id.value);
     }
   }
 

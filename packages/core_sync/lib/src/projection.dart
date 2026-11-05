@@ -14,7 +14,7 @@ enum MembershipStatus { member, notMember, unknown }
 /// членство, берёт те же поля, что и `core_group`. Пустой/битый payload
 /// считается legacy и обрабатывается по envelope.
 bool _hasConsistentEnvelope(SyncEvent event) {
-  if (!_isMembershipKind(event.kind)) return true;
+  if (!isMembershipKind(event.kind)) return true;
   final payload = _decodeGroupPayload(event);
   if (payload == null || payload.eventType != event.kind.code) return true;
   bool matches(String? envelope, String? value) =>
@@ -39,7 +39,7 @@ bool _hasConsistentEnvelope(SyncEvent event) {
   };
 }
 
-bool _isMembershipKind(SyncEventKind kind) => switch (kind) {
+bool isMembershipKind(SyncEventKind kind) => switch (kind) {
   SyncEventKind.groupCreated ||
   SyncEventKind.memberAdded ||
   SyncEventKind.memberRemoved ||
