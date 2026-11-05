@@ -299,3 +299,11 @@ approval-заявок и QR инвайта реализован. Режим appr
 
 Не проверено: `file_chunk_cipher.dart` (nonce, AAD, splicing/truncation) и `chat_codec.dart`. Крипто-ревью смотрело только git diff.
 Допущение: ревью `_validate` на `chunkCount`/`size` подтверждено (`file_transfer_impl.dart`, `expectedCount`); утверждение крипто-ревьюера об обратном отклонено.
+
+## Решения poll 2026-11-05 (превью и тег slow)
+
+- Лимит 25 Мпикс в `FlutterThumbnailGenerator` принят без замеров; замер памяти на слабом Android — отдельная задача.
+- CI (`melos run test`) остаётся полным, включая `slow` (~7 мин); отдельная джоба не вводится.
+- `gossip_test` и `anti_entropy_test` быстрые, тегом `slow` не помечаются.
+- Заголовок PNG без пикселей отбрасывается декодером (`ThumbnailGenerationFailed`); дополнительная проверка не вводится.
+- Лимит пикселей проверяется только в Flutter-тестах `apps/app` (dart:ui); `core_domain` не меняется.

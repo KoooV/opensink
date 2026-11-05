@@ -160,7 +160,7 @@ void main() {
     expect(result.chunksBySource['good'], manifest.chunkCount);
     final restored = (await receiver.readAll(manifest)).unwrap();
     expect(restored, data);
-  });
+  }, tags: 'slow', timeout: const Timeout(Duration(minutes: 2)));
 
   test('AC5 файлы: backpressure — число параллельных запросов ≤ window', () async {
     final sourceStore = MemoryBlobStore();

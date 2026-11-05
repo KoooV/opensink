@@ -1,5 +1,6 @@
 # Состояние
 ## Сделано
+- Layer-10: лимит 25 Мпикс в `FlutterThumbnailGenerator` по заголовку до декодирования; тег `slow` (50 МиБ, 1000 sim): `dart test -x slow` 55 с, `-t slow` ≈ 6.5 мин; poll 2026-11-05: лимит принят, CI полный, gossip/anti_entropy не помечаются (OPEN_QUESTIONS).
 - core_group: журнал+replay, топопорядок, genesis-дубликаты, лимит журнала, snapshot-валидация, StateRegression, атрибуция ротации, сериализация apply; 69 тестов.
 - core_sync↔core_group: SyncEventKind 11–15, поля GroupEvent, GroupEventCodec, GroupSyncBridge; `dart analyze` core_group и core_sync чисто, существующие тесты 69+36 проходят.
 - core_relay: R-01…R-15, Ed25519-подпись origin (`nonce`+`originTtl`), отдельный `PeerChannels.relay`/`relayIncoming`, Transport/RelayFrame `src`, MemberRelay origin-only, envelope v3, буфер `incoming`, владение `direct`; R-16…R-27 закрыты; Layer-9: локальные линки из `direct.events` для пересылки без presence получателя, AEAD-приёмка A→C→B; seed `initialLocalNeighbors`, RTT из `PeerLinkStats`, наблюдаемая нагрузка из `RelayMetrics`, freshness не продлевается, локальный линк источника входит в выбор релея; исходящий relay не требует opt-in, opt-in только для forwarding; 64 теста.
@@ -29,7 +30,6 @@
 - Layer-10: file-key/AAD: случайный fileKey+thumbnailKey в ChatAttachment (ChatPayload), XChaCha20-Poly1305 чанков, BlobStore хранит шифротекст; core_sync 72, app 77.
 - Layer-10 блокеры 2026-11-05 (core_sync): domain separation Merkle (0x00/0x01), `fileId = H(domain‖root‖size‖chunkSize‖chunkCount)`, отказ нехексовых листьев, `seed` через очередь записи; `layer10_blockers_test` 4/4, core_sync 83 зелёных. Poll 2026-11-05: fileId без миграции, seed целиком в очереди, duplicate-квота закрыта как Low (OPEN_QUESTIONS).
 ## Дальше
-- Layer-10: лимит декодирования preview в `FlutterThumbnailGenerator`; тег `slow` для 50 МиБ и sim-тестов core_sync.
 - `core_group/app`: ACK доставки sender key и groupId для уже полученных чанков.
 - `core_sync`: компакция read markers/reactions; замер и настройка порогов ingress-лимита и квот.
 ## Открытые вопросы
