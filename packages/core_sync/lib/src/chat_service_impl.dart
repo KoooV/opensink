@@ -85,6 +85,8 @@ class ChatServiceImpl implements ChatService {
     if (_closed) return const Err(ChatAccessDenied());
     final invalid = _validate(text, mentions, attachments);
     if (invalid != null) return Err(invalid);
+    final notMember = await _mentionsOutsideGroup(groupId, mentions);
+    if (notMember != null) return Err(notMember);
     if (!_allowRate()) return const Err(RateLimited());
 
     final payload = codec.encode(
@@ -130,6 +132,11 @@ class ChatServiceImpl implements ChatService {
     if (target.authorId != localUser) return const Err(NotMessageAuthor());
     final invalid = _validate(text, mentions ?? const <UserId>[], const []);
     if (invalid != null) return Err(invalid);
+    final notMember = await _mentionsOutsideGroup(
+      groupId,
+      mentions ?? const <UserId>[],
+    );
+    if (notMember != null) return Err(notMember);
     final payload = codec.encode(
       ChatPayload(text: text, mentions: mentions ?? const <UserId>[]),
     );
@@ -285,6 +292,21 @@ class ChatServiceImpl implements ChatService {
       if (attachment.thumbnailId.isNotEmpty &&
           attachment.thumbnailKey.length != FileChunkCipher.keyLength) {
         return const InvalidMessage('missing thumbnail key');
+      }
+    }
+    return null;
+  }
+
+  /// Упоминать можно только участников группы по текущей проекции членства.
+  Future<ChatError?> _mentionsOutsideGroup(
+    GroupId groupId,
+    List<UserId> mentions,
+  ) async {
+    if (mentions.isEmpty) return null;
+    final members = (await engine.projection(groupId)).memberIds;
+    for (final mention in mentions) {
+      if (!members.contains(mention.value)) {
+        return const InvalidMessage('mention is not a group member');
       }
     }
     return null;

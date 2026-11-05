@@ -1,5 +1,6 @@
 # Состояние
 ## Сделано
+- Layer-10 аудит 2026-11-05: упоминания (send/reply/edit) только участникам группы по проекции (`layer10_review_test` AC1, 2/2); typing через общий in-memory ephemeral bus (локально, без сети и подписи) не попадает в лог (AC2); core_sync 132 зелёных.
 - Layer-10: лимит 25 Мпикс в `FlutterThumbnailGenerator` по заголовку до декодирования; тег `slow` (50 МиБ, 1000 sim): `dart test -x slow` 55 с, `-t slow` ≈ 6.5 мин; poll 2026-11-05: лимит принят, CI полный, gossip/anti_entropy не помечаются (OPEN_QUESTIONS).
 - core_group: журнал+replay, топопорядок, genesis-дубликаты, лимит журнала, snapshot-валидация, StateRegression, атрибуция ротации, сериализация apply; 69 тестов.
 - core_sync↔core_group: SyncEventKind 11–15, поля GroupEvent, GroupEventCodec, GroupSyncBridge; `dart analyze` core_group и core_sync чисто, существующие тесты 69+36 проходят.
@@ -36,6 +37,8 @@
 - core_storage/core_sync: реестр компакции DESIGN §9 (schema v10, `compacted_events`, атомарный `supersede`, DELETE только по реестру, ingest отсекает compacted id после подписи); core_storage 100, core_sync зелёные. Открыто: компакция после записи, сводки с реестром, квоты, замер.
 - core_sync: квота pending на автора (64, `PendingAuthorQuotaExceeded`), вытеснение от автора с наибольшей очередью, индекс пересобирается по таймлайну при membership; core_sync 120 (без slow) + sim зелёные, core_group зелёный.
 ## Дальше
+- Политика: UI для всех слоёв реализуется после завершения backend-задач (core_* и сетевые транспорты); UI-пробелы выше не блокируют backend.
+- Layer-10 не закрыто: UI чата (send/edit/reactions/mentions/typing/presence/preview) отсутствует; PresenceService и typing-bus не подключены к сети (`FakeEphemeralChatBus` в DI); Merkle inclusion proofs вместо плоского списка листьев в манифесте; `ChatNotificationRouter.handleRead` игнорирует `allInChannel`; mentions от удалённых пиров не проверяются по членству (только send-side).
 - `core_group/app`: ACK доставки sender key и groupId для уже полученных чанков.
 - core_sync: membership cut (DESIGN §11): `memberRemoved` несёт `cutEventId` (GroupEvent поле 25), форк X вне цепочки cut отсекается; `membership_cut_test` 7/7. Открыто: X без известных событий (Q36, принятый риск).
 - core_group/core_sync: мост кодирует cut в removal (`lastEventOf`), reindex только при приходе cut-цели (`_cutRefs`, `reindexCount`); тесты 3+3, core_sync 130, core_group 145 зелёные.
