@@ -19,7 +19,7 @@ void main() {
     });
 
     test('schema v9 persists group attribution per chunk', () async {
-      expect(schemaVersion, 9);
+      expect(schemaVersion, 10);
       await store.writeChunk('file-a', 0, const <int>[
         1,
         2,
@@ -44,6 +44,17 @@ void main() {
     test('migration v8 → v9 adds group_id with empty default', () async {
       final executor = NativeDatabase.memory();
       await executor.ensureOpen(_SchemaV8User());
+      await executor.runCustom('''
+CREATE TABLE events (
+  id TEXT NOT NULL PRIMARY KEY,
+  group_id TEXT NOT NULL,
+  author TEXT NOT NULL,
+  hlc INTEGER NOT NULL,
+  bytes BLOB NOT NULL,
+  signature TEXT NOT NULL,
+  channel_id TEXT
+)
+''');
       await executor.runCustom('''
 CREATE TABLE blob_transfers (
   file_id TEXT NOT NULL,
@@ -84,7 +95,7 @@ CREATE TABLE schema_info (
           'SELECT version FROM schema_info WHERE id = 1',
           const [],
         );
-        expect(version.single['version'], 9);
+        expect(version.single['version'], 10);
       } finally {
         await migrated.close();
       }

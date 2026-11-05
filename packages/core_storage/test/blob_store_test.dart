@@ -19,7 +19,7 @@ void main() {
     });
 
     test('schema v9 объявляет таблицу blob_transfers', () async {
-      expect(schemaVersion, 9);
+      expect(schemaVersion, 10);
       expect(migrations.containsKey(8), isTrue);
       expect(allDdl.any((ddl) => ddl.contains('blob_transfers')), isTrue);
     });
@@ -45,7 +45,7 @@ void main() {
           'SELECT version FROM schema_info WHERE id = 1',
           const [],
         );
-        expect(version.single['version'], 9);
+        expect(version.single['version'], 10);
       } finally {
         await migrated.close();
       }

@@ -1,6 +1,7 @@
 import 'package:core_domain/core_domain.dart';
 
 import 'bytes.dart';
+import 'chat_compaction.dart';
 import 'errors.dart';
 import 'hlc_validator.dart';
 import 'projection.dart';
@@ -149,6 +150,11 @@ class SyncIngestPipeline {
     if (existing != null) {
       return const Ok(IngestResult(IngestOutcome.duplicate));
     }
+    // Компактное событие уже прошло проверку подписи (см. verifyEnvelope)
+    // и не должно воскреснуть повторной записью.
+    if (await store.isCompacted(event.id.value)) {
+      return const Ok(IngestResult(IngestOutcome.duplicate));
+    }
 
     // Окно списывается только у событий, которые реально пишутся: дубликаты и
     // события с неверным prev не расходуют квоту автора.
@@ -168,6 +174,11 @@ class SyncIngestPipeline {
     }
     final outcome = write.unwrap();
     if (outcome.duplicate) {
+      return const Ok(IngestResult(IngestOutcome.duplicate));
+    }
+    // Маркер, который сразу перекрыт победителем, пишется и тут же удаляется:
+    // для вызывающего это дубликат, а не новое сохранённое событие.
+    if (await supersedeChatMarksFor(store, event)) {
       return const Ok(IngestResult(IngestOutcome.duplicate));
     }
     return const Ok(IngestResult(IngestOutcome.inserted));

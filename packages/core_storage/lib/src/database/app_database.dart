@@ -261,10 +261,12 @@ class AppDatabase implements QueryExecutorUser {
     return await _open(() async {
       // runInsert возвращает lastInsertRowId, который может остаться прежним
       // после INSERT OR IGNORE. runUpdate возвращает число изменённых строк.
+      // Compacted id не воскрешается: проверка реестра в том же запросе.
       return await _executor.runUpdate(
         'INSERT OR IGNORE INTO events '
         '(id, group_id, author, hlc, bytes, signature, channel_id) '
-        'VALUES (?, ?, ?, ?, ?, ?, ?)',
+        'SELECT ?, ?, ?, ?, ?, ?, ? '
+        'WHERE NOT EXISTS (SELECT 1 FROM compacted_events WHERE id = ?)',
         [
           id,
           groupId,
@@ -273,7 +275,69 @@ class AppDatabase implements QueryExecutorUser {
           Uint8List.fromList(bytes),
           signature,
           channelId,
+          id,
         ],
+      );
+    });
+  }
+
+  /// Атомарно: запись в реестр компакции, затем DELETE superseded-события.
+  /// Возвращает `false`, если события с таким id нет.
+  Future<bool> supersedeEvent(CompactedMark mark) async {
+    return await _open(() async {
+      final tx = _executor.beginTransaction();
+      try {
+        await tx.ensureOpen(this);
+        final present = await tx.runSelect(
+          'SELECT 1 FROM events WHERE id = ?',
+          [mark.id],
+        );
+        if (present.isEmpty) {
+          await tx.rollback();
+          return false;
+        }
+        await tx.runInsert(
+          'INSERT OR IGNORE INTO compacted_events '
+          '(id, group_id, channel_id, author, physical_ms, counter) '
+          'VALUES (?, ?, ?, ?, ?, ?)',
+          [
+            mark.id,
+            mark.groupId.value,
+            mark.channelId?.value,
+            mark.author,
+            mark.physicalMs,
+            mark.counter,
+          ],
+        );
+        await tx.runDelete('DELETE FROM events WHERE id = ?', [mark.id]);
+        await tx.send();
+        return true;
+      } catch (_) {
+        await tx.rollback();
+        rethrow;
+      }
+    });
+  }
+
+  Future<bool> isEventCompacted(String id) async {
+    return await _open(() async {
+      final rows = await _executor.runSelect(
+        'SELECT 1 FROM compacted_events WHERE id = ?',
+        [id],
+      );
+      return rows.isNotEmpty;
+    });
+  }
+
+  Future<List<Map<String, Object?>>> selectCompactedEvents(
+    String groupId,
+  ) async {
+    return await _open(() async {
+      return await _executor.runSelect(
+        'SELECT id, group_id, channel_id, author, physical_ms, counter '
+        'FROM compacted_events WHERE group_id = ? '
+        'ORDER BY physical_ms, counter, id',
+        [groupId],
       );
     });
   }

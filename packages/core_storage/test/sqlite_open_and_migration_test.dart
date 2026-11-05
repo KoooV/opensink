@@ -102,7 +102,7 @@ void main() {
     });
 
     test('current schema version and migrations are declared', () {
-      expect(schemaVersion, 9);
+      expect(schemaVersion, 10);
       expect(migrations.containsKey(6), isTrue);
       expect(migrations.containsKey(7), isTrue);
       expect(migrations.containsKey(8), isTrue);
@@ -156,7 +156,7 @@ void main() {
           'SELECT version FROM schema_info WHERE id = 1',
           const [],
         );
-        expect(versionRows.single['version'], 9);
+        expect(versionRows.single['version'], 10);
         final columns = await executor.runSelect(
           'PRAGMA table_info(events)',
           const [],

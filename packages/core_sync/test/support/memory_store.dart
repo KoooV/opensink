@@ -5,6 +5,22 @@ import 'package:core_domain/core_domain.dart';
 class MemorySyncEventStore implements SyncEventStore {
   final Map<String, EventRecord> _records = {};
   final Map<String, EventRecord> _pending = {};
+  final Map<String, CompactedMark> _compacted = {};
+
+  @override
+  Future<bool> supersede(CompactedMark mark) async {
+    if (!_records.containsKey(mark.id)) return false;
+    _compacted[mark.id] = mark;
+    _records.remove(mark.id);
+    return true;
+  }
+
+  @override
+  Future<bool> isCompacted(String id) async => _compacted.containsKey(id);
+
+  @override
+  Future<List<CompactedMark>> compactedEvents(GroupId groupId) async =>
+      _compacted.values.where((m) => m.groupId == groupId).toList();
   final StreamController<EventRecord> _writes =
       StreamController<EventRecord>.broadcast();
   bool closed = false;
@@ -18,7 +34,8 @@ class MemorySyncEventStore implements SyncEventStore {
     EventRecord record,
   ) async {
     if (closed) return const Err(StorageWriteError());
-    if (_records.containsKey(record.id)) {
+    // Как и DriftEventStore: compacted id не воскрешается повторной записью.
+    if (_records.containsKey(record.id) || _compacted.containsKey(record.id)) {
       return const Ok(InsertOutcome(inserted: false, duplicate: true));
     }
     _records[record.id] = record;
