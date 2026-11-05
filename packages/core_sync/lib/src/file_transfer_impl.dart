@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:core_domain/core_domain.dart';
@@ -52,18 +53,28 @@ class FileTransferServiceImpl implements FileTransferService {
     if (leafHashes.isEmpty) {
       leafHashes.add(sha256.convert(const <int>[]).toString());
     }
-    final root = _merkleRoot(leafHashes);
+    final draft = FileManifest(
+      fileId: '',
+      fileName: fileName,
+      mimeType: mimeType,
+      size: bytes.length,
+      chunkSize: chunkSize,
+      chunkCount: leafHashes.length,
+      leafHashes: List<String>.unmodifiable(leafHashes),
+      groupId: groupId,
+      fileKey: FileChunkCipher.newKey(),
+    );
     return Ok(
       FileManifest(
-        fileId: root,
+        fileId: _computeFileId(draft),
         fileName: fileName,
         mimeType: mimeType,
         size: bytes.length,
         chunkSize: chunkSize,
         chunkCount: leafHashes.length,
-        leafHashes: List<String>.unmodifiable(leafHashes),
+        leafHashes: draft.leafHashes,
         groupId: groupId,
-        fileKey: FileChunkCipher.newKey(),
+        fileKey: draft.fileKey,
       ),
     );
   }
@@ -83,6 +94,15 @@ class FileTransferServiceImpl implements FileTransferService {
     if (bytes.length != manifest.size) {
       return const Err(InvalidManifest('size mismatch'));
     }
+    // Проверка квоты и запись идут одной операцией очереди (без гонки).
+    return _serialized(() => _seedLocked(manifest, bytes, effectiveGroup));
+  }
+
+  Future<Result<void, FileTransferError>> _seedLocked(
+    FileManifest manifest,
+    Uint8List bytes,
+    String effectiveGroup,
+  ) async {
     final received = await store.receivedChunks(manifest.fileId);
     final missingBytes = _missingBytes(manifest, received);
     final quota = await _checkQuota(effectiveGroup, missingBytes);
@@ -301,7 +321,7 @@ class FileTransferServiceImpl implements FileTransferService {
     if (bytes.length != manifest.size) {
       return const Err(InvalidManifest('size mismatch'));
     }
-    if (_merkleRoot(manifest.leafHashes) != manifest.fileId) {
+    if (_computeFileId(manifest) != manifest.fileId) {
       return const Err(InvalidManifest('root mismatch'));
     }
     return Ok(bytes);
@@ -321,7 +341,7 @@ class FileTransferServiceImpl implements FileTransferService {
         return const InvalidManifest('chunk hash mismatch');
       }
     }
-    if (_merkleRoot(manifest.leafHashes) != manifest.fileId) {
+    if (_computeFileId(manifest) != manifest.fileId) {
       return const InvalidManifest('root mismatch');
     }
     return null;
@@ -355,7 +375,10 @@ class FileTransferServiceImpl implements FileTransferService {
     if (expectedCount != manifest.chunkCount) {
       return const InvalidManifest('chunk count does not match size');
     }
-    if (_merkleRoot(manifest.leafHashes) != manifest.fileId) {
+    if (manifest.leafHashes.any((leaf) => !_leafPattern.hasMatch(leaf))) {
+      return const InvalidManifest('invalid leaf hash');
+    }
+    if (_computeFileId(manifest) != manifest.fileId) {
       return const InvalidManifest('root mismatch');
     }
     if (manifest.fileKey.length != FileChunkCipher.keyLength) {
@@ -403,9 +426,33 @@ class FileTransferServiceImpl implements FileTransferService {
     return end - offset;
   }
 
+  static final RegExp _leafPattern = RegExp(r'^[0-9a-f]{64}$');
+
+  /// fileId = H(domain || root || size || chunkSize || chunkCount).
+  /// Связывает корень с разбиением: один корень при другом размере/разбиении
+  /// даёт другой fileId, а однолистовой файл не совпадает с внутренним узлом.
+  String _computeFileId(FileManifest manifest) {
+    final root = hexDecode(_merkleRoot(manifest.leafHashes)) ?? const <int>[];
+    final tail = ByteData(16)
+      ..setUint32(0, manifest.size ~/ 0x100000000, Endian.big)
+      ..setUint32(4, manifest.size & 0xffffffff, Endian.big)
+      ..setUint32(8, manifest.chunkSize, Endian.big)
+      ..setUint32(12, manifest.chunkCount, Endian.big);
+    final domain = utf8.encode('opensink/file-id/v1');
+    return sha256.convert(<int>[
+      ...domain,
+      ...root,
+      ...tail.buffer.asUint8List(),
+    ]).toString();
+  }
+
+  /// Дерево: лист = H(0x00 || leafHash), узел = H(0x01 || left || right).
+  /// Лишний узел на уровне переносится без хеширования.
   String _merkleRoot(List<String> leaves) {
     if (leaves.isEmpty) return sha256.convert(const <int>[]).toString();
-    var level = leaves.map((leaf) => hexDecode(leaf) ?? const <int>[]).toList();
+    var level = leaves
+        .map((leaf) => sha256.convert(<int>[0x00, ...?hexDecode(leaf)]).bytes)
+        .toList();
     while (level.length > 1) {
       final next = <List<int>>[];
       for (var index = 0; index < level.length; index += 2) {
@@ -413,9 +460,15 @@ class FileTransferServiceImpl implements FileTransferService {
           next.add(level[index]);
           continue;
         }
-        next.add(<int>[...level[index], ...level[index + 1]]);
+        next.add(
+          sha256.convert(<int>[
+            0x01,
+            ...level[index],
+            ...level[index + 1],
+          ]).bytes,
+        );
       }
-      level = next.map((bytes) => sha256.convert(bytes).bytes).toList();
+      level = next;
     }
     return hexEncode(level.first);
   }

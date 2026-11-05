@@ -27,7 +27,9 @@
 - Layer-10 приёмка (layer10_acceptance_test, 7 AC): лимит чата 120/мин, offline при close presence, квота под гонкой (serialized write), превью по maxEdge/maxBytes; core_sync 79 зелёных.
 - Layer-10: production `FlutterThumbnailGenerator`+DI, fail-closed проверка хэшей в `preview`, timeout источников (default 30 с); тесты core_sync 64, app 77.
 - Layer-10: file-key/AAD: случайный fileKey+thumbnailKey в ChatAttachment (ChatPayload), XChaCha20-Poly1305 чанков, BlobStore хранит шифротекст; core_sync 72, app 77.
+- Layer-10 блокеры 2026-11-05 (core_sync): domain separation Merkle (0x00/0x01), `fileId = H(domain‖root‖size‖chunkSize‖chunkCount)`, отказ нехексовых листьев, `seed` через очередь записи; `layer10_blockers_test` 4/4, core_sync 83 зелёных. Poll 2026-11-05: fileId без миграции, seed целиком в очереди, duplicate-квота закрыта как Low (OPEN_QUESTIONS).
 ## Дальше
+- Layer-10: лимит декодирования preview в `FlutterThumbnailGenerator`; тег `slow` для 50 МиБ и sim-тестов core_sync.
 - `core_group/app`: ACK доставки sender key и groupId для уже полученных чанков.
 - `core_sync`: компакция read markers/reactions; замер и настройка порогов ingress-лимита и квот.
 ## Открытые вопросы
