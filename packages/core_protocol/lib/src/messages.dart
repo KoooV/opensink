@@ -199,6 +199,7 @@ class GroupEvent {
     this.minViewRole = '',
     this.minPostRole = '',
     this.newEpoch = 0,
+    this.cutEventId = '',
     this._unknownFields = const <int, Uint8List>{},
   });
 
@@ -228,6 +229,10 @@ class GroupEvent {
   final String minViewRole;
   final String minPostRole;
   final int newEpoch;
+
+  /// Для `memberRemoved`: последнее событие удаляемого автора, известное
+  /// администратору (поле 25). Пустая строка = отсечения нет.
+  final String cutEventId;
   final Map<int, Uint8List> _unknownFields;
 
   GroupEvent copyWith({
@@ -255,6 +260,7 @@ class GroupEvent {
     String? minViewRole,
     String? minPostRole,
     int? newEpoch,
+    String? cutEventId,
     Map<int, Uint8List>? unknownFields,
   }) {
     return GroupEvent(
@@ -282,6 +288,7 @@ class GroupEvent {
       minViewRole: minViewRole ?? this.minViewRole,
       minPostRole: minPostRole ?? this.minPostRole,
       newEpoch: newEpoch ?? this.newEpoch,
+      cutEventId: cutEventId ?? this.cutEventId,
       unknownFields: unknownFields ?? _unknownFields,
     );
   }
@@ -349,6 +356,9 @@ class GroupEvent {
     if (newEpoch != 0) {
       writer.writeVarintField(24, newEpoch);
     }
+    if (cutEventId.isNotEmpty) {
+      writer.writeStringField(25, cutEventId);
+    }
     writer.writeUnknownFields(_unknownFields);
   }
 
@@ -387,6 +397,7 @@ class GroupEvent {
     String minViewRole = '';
     String minPostRole = '';
     int newEpoch = 0;
+    String cutEventId = '';
     final unknown = <int, Uint8List>{};
 
     while (true) {
@@ -467,6 +478,9 @@ class GroupEvent {
         case 24:
           newEpoch = reader.readVarint();
           break;
+        case 25:
+          cutEventId = reader.readStringField();
+          break;
         default:
           reader.consumeField(wireType);
           unknown[fieldNumber] = reader.slice(start, reader.position);
@@ -499,6 +513,7 @@ class GroupEvent {
       minViewRole: minViewRole,
       minPostRole: minPostRole,
       newEpoch: newEpoch,
+      cutEventId: cutEventId,
       unknownFields: unknown,
     );
   }
@@ -532,6 +547,7 @@ class GroupEvent {
           minViewRole == other.minViewRole &&
           minPostRole == other.minPostRole &&
           newEpoch == other.newEpoch &&
+          cutEventId == other.cutEventId &&
           _mapEquals(_unknownFields, other._unknownFields);
 
   @override
@@ -560,6 +576,7 @@ class GroupEvent {
     result ^= minViewRole.hashCode;
     result ^= minPostRole.hashCode;
     result ^= newEpoch.hashCode;
+    result ^= cutEventId.hashCode;
     result ^= _unknownFields.hashCode;
     return result;
   }

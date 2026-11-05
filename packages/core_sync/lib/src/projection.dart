@@ -62,6 +62,15 @@ GroupEvent? _decodeGroupPayload(SyncEvent event) {
   }
 }
 
+/// Отсечение (DESIGN §Membership cut): `cutEventId` из payload `memberRemoved`,
+/// последнее событие удаляемого автора, известное администратору.
+String? removalCutOf(SyncEvent event) {
+  if (event.kind != SyncEventKind.memberRemoved) return null;
+  final payload = _decodeGroupPayload(event);
+  if (payload == null || payload.cutEventId.isEmpty) return null;
+  return payload.cutEventId;
+}
+
 /// Чистая проверка членства автора на момент события.
 ///
 /// События применяются в детерминированном порядке `(HLC, id)`. Если автор
@@ -72,6 +81,54 @@ class MembershipEvaluator {
   const MembershipEvaluator();
 
   MembershipStatus evaluate(SyncEvent event, Iterable<SyncEvent> timeline) {
+    final base = _evaluateBase(event, timeline);
+    if (base != MembershipStatus.member) return base;
+    return _applyCut(event, timeline);
+  }
+
+  /// Событие X с HLC меньше удаления R принимается только если лежит в цепочке
+  /// prevId от cut(R) (включая сам cut). Иначе X мог бы продолжить историю
+  /// задним числом. Пока cut неизвестен, решения нет: событие остаётся member,
+  /// а при приходе cut индекс пересобирается (см. `_indexAccepted`). Цепочка
+  /// неполна — `unknown` (pending). Cut чужого автора игнорируется.
+  MembershipStatus _applyCut(SyncEvent event, Iterable<SyncEvent> timeline) {
+    final author = event.authorId.value;
+    // Сам событие может быть cut (ещё не записан): учитываем его явно.
+    final all = <String, SyncEvent>{event.id.value: event};
+    SyncEvent? removal;
+    for (final candidate in timeline) {
+      all[candidate.id.value] = candidate;
+      if (candidate.kind != SyncEventKind.memberRemoved) continue;
+      if (candidate.targetId != author) continue;
+      if (candidate.compareTo(event) <= 0) continue;
+      if (removalCutOf(candidate) == null) continue;
+      if (removal == null || candidate.compareTo(removal) < 0) {
+        removal = candidate;
+      }
+    }
+    if (removal == null) return MembershipStatus.member;
+    final cut = all[removalCutOf(removal)!];
+    if (cut == null) return MembershipStatus.member;
+    if (cut.authorId.value != author) return MembershipStatus.member;
+
+    final chain = <String>{};
+    SyncEvent? current = cut;
+    while (current != null) {
+      chain.add(current.id.value);
+      final prev = current.prevId;
+      if (prev == null) break;
+      final next = all[prev.value];
+      if (next == null || next.authorId.value != author) {
+        return MembershipStatus.unknown;
+      }
+      current = next;
+    }
+    return chain.contains(event.id.value)
+        ? MembershipStatus.member
+        : MembershipStatus.notMember;
+  }
+
+  MembershipStatus _evaluateBase(SyncEvent event, Iterable<SyncEvent> timeline) {
     if (event.kind == SyncEventKind.groupCreated) {
       return MembershipStatus.member;
     }

@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:collection/collection.dart';
 import 'package:core_domain/core_domain.dart';
+import 'package:core_protocol/core_protocol.dart' as proto;
 import 'package:crypto/crypto.dart';
 
 import 'bytes.dart';
@@ -339,14 +340,26 @@ class SyncEngineImpl implements SyncEngine {
     );
   }
 
+  /// Удаление несёт отсечение: последнее известное событие удаляемого автора
+  /// (см. DESIGN §Membership cut). Без известных событий отсечения нет.
   Future<Result<SyncEvent, SyncError>> removeMember(
     GroupId groupId,
     UserId userId,
   ) {
+    final cut = _lastAuthorEvent[groupId]?[userId.value];
     return createEvent(
       groupId: groupId,
       kind: SyncEventKind.memberRemoved,
       targetId: userId.value,
+      payload: proto.GroupEvent(
+        id: '',
+        groupId: groupId.value,
+        authorId: localAuthor.value,
+        timestamp: _nowMs(),
+        eventType: SyncEventKind.memberRemoved.code,
+        userId: userId.value,
+        cutEventId: cut?.id.value ?? '',
+      ).toBytes(),
     );
   }
 
@@ -657,6 +670,22 @@ class SyncEngineImpl implements SyncEngine {
       }
       set.add(event);
     }
+    // Отсечение смотрит на удаления, которые могут идти позже события в порядке
+    // (HLC, id): повторяем проверку по полному набору до неподвижной точки.
+    if (set.any((event) => removalCutOf(event) != null)) {
+      var dropped = true;
+      while (dropped) {
+        dropped = false;
+        for (final event in set.toList()) {
+          if (event.kind == SyncEventKind.groupCreated) continue;
+          if (_membershipEvaluator.evaluate(event, set) !=
+              MembershipStatus.member) {
+            set.remove(event);
+            dropped = true;
+          }
+        }
+      }
+    }
     _events[groupId] = set;
     final byAuthor = <String, SyncEvent>{};
     for (final event in set) {
@@ -743,7 +772,13 @@ class SyncEngineImpl implements SyncEngine {
   /// уже известных событий, поэтому индекс группы пересобирается целиком.
   void _indexAccepted(SyncEvent event) {
     _addToIndex(event);
-    if (isMembershipKind(event.kind)) {
+    // Событие может оказаться cut-ом для уже принятых событий удалённого
+    // автора: тогда индекс пересобирается (чистая функция набора).
+    final cutGroup =
+        (_events[event.groupId] ?? const <SyncEvent>{}).any(
+          (e) => removalCutOf(e) != null,
+        );
+    if (isMembershipKind(event.kind) || cutGroup) {
       _reindexGroup(event.groupId, _events[event.groupId] ?? const <SyncEvent>[]);
     }
   }
