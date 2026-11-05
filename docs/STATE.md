@@ -37,7 +37,8 @@
 - core_sync: квота pending на автора (64, `PendingAuthorQuotaExceeded`), вытеснение от автора с наибольшей очередью, индекс пересобирается по таймлайну при membership; core_sync 120 (без slow) + sim зелёные, core_group зелёный.
 ## Дальше
 - `core_group/app`: ACK доставки sender key и groupId для уже полученных чанков.
-- core_sync: membership cut (DESIGN §11): `memberRemoved` несёт `cutEventId` (GroupEvent поле 25), форк X вне цепочки cut отсекается; `membership_cut_test` 7/7. Открыто: wiring cut в core_group/app, перф reindex, X без известных событий (Q36).
+- core_sync: membership cut (DESIGN §11): `memberRemoved` несёт `cutEventId` (GroupEvent поле 25), форк X вне цепочки cut отсекается; `membership_cut_test` 7/7. Открыто: X без известных событий (Q36, принятый риск).
+- core_group/core_sync: мост кодирует cut в removal (`lastEventOf`), reindex только при приходе cut-цели (`_cutRefs`, `reindexCount`); тесты 3+3, core_sync 130, core_group 145 зелёные.
 - `core_sync`: superseded-маркеры read/reaction удаляются при приёме (`supersedeChatMarksFor`, O(n) по группе); `superseded_compaction_test` 7/7. Открыто: квоты по замеру и per-author LRU (нужен /design и замер), индекс по ключу; poll: компакт при приёме = duplicate.
 ## Открытые вопросы
 - Legacy GroupState; trusted time (Q36); аутентификация снапшота и fingerprints; ротация GroupSecret при удалении; Q39 (ротация); sender-key G-25…G-35; compaction: сброшенные id и tombstones, длина emoji в ключе (Low).

@@ -85,6 +85,10 @@ class SyncEngineImpl implements SyncEngine {
 
   final Map<GroupId, SplayTreeSet<SyncEvent>> _events = {};
   final Map<GroupId, Map<String, SyncEvent>> _lastAuthorEvent = {};
+  // id событий, на которые ссылается `cutEventId` принятых удалений. Приход
+  // такого события меняет членство, остальные события индекс не пересобирают.
+  final Map<GroupId, Set<String>> _cutRefs = {};
+  int _reindexCount = 0;
   final Set<GroupId> _groupIds = {};
   final Map<GroupId, EventId> _trustedRoots = {};
   final Set<GroupId> _loadedGroups = {};
@@ -103,6 +107,13 @@ class SyncEngineImpl implements SyncEngine {
   Stream<void> get changes => _changes.stream;
 
   Hlc get lastHlc => _clock.last;
+
+  /// Число полных пересборок индекса (для проверок перфа и тестов).
+  int get reindexCount => _reindexCount;
+
+  /// Последнее известное событие автора в группе (для отсечения удаления).
+  EventId? lastEventOf(GroupId groupId, UserId userId) =>
+      _lastAuthorEvent[groupId]?[userId.value]?.id;
 
   bool get isIdle => _links.values.every((session) => session.isIdle);
 
@@ -346,7 +357,7 @@ class SyncEngineImpl implements SyncEngine {
     GroupId groupId,
     UserId userId,
   ) {
-    final cut = _lastAuthorEvent[groupId]?[userId.value];
+    final cut = lastEventOf(groupId, userId);
     return createEvent(
       groupId: groupId,
       kind: SyncEventKind.memberRemoved,
@@ -358,7 +369,7 @@ class SyncEngineImpl implements SyncEngine {
         timestamp: _nowMs(),
         eventType: SyncEventKind.memberRemoved.code,
         userId: userId.value,
-        cutEventId: cut?.id.value ?? '',
+        cutEventId: cut?.value ?? '',
       ).toBytes(),
     );
   }
@@ -658,6 +669,7 @@ class SyncEngineImpl implements SyncEngine {
   /// закреплённого корня. События, чьё членство выводится только из чужого
   /// корня, в набор не попадают.
   void _reindexGroup(GroupId groupId, Iterable<SyncEvent> source) {
+    _reindexCount++;
     final trusted = _trustedRoots[groupId];
     final sorted = source.toList()..sort(_compare);
     final set = SplayTreeSet<SyncEvent>(_compare);
@@ -688,13 +700,17 @@ class SyncEngineImpl implements SyncEngine {
     }
     _events[groupId] = set;
     final byAuthor = <String, SyncEvent>{};
+    final cutRefs = <String>{};
     for (final event in set) {
       final previous = byAuthor[event.authorId.value];
       if (previous == null || previous.compareTo(event) < 0) {
         byAuthor[event.authorId.value] = event;
       }
+      final cut = removalCutOf(event);
+      if (cut != null) cutRefs.add(cut);
     }
     _lastAuthorEvent[groupId] = byAuthor;
+    _cutRefs[groupId] = cutRefs;
   }
 
   /// Удаляет pending, достижимые только через отброшенный чужой корень.
@@ -773,13 +789,14 @@ class SyncEngineImpl implements SyncEngine {
   void _indexAccepted(SyncEvent event) {
     _addToIndex(event);
     // Событие может оказаться cut-ом для уже принятых событий удалённого
-    // автора: тогда индекс пересобирается (чистая функция набора).
-    final cutGroup =
-        (_events[event.groupId] ?? const <SyncEvent>{}).any(
-          (e) => removalCutOf(e) != null,
-        );
-    if (isMembershipKind(event.kind) || cutGroup) {
-      _reindexGroup(event.groupId, _events[event.groupId] ?? const <SyncEvent>[]);
+    // автора: тогда индекс пересобирается (чистая функция набора). Остальные
+    // события на членство не влияют и пересборки не требуют.
+    final isCut = _cutRefs[event.groupId]?.contains(event.id.value) ?? false;
+    if (isMembershipKind(event.kind) || isCut) {
+      _reindexGroup(
+        event.groupId,
+        _events[event.groupId] ?? const <SyncEvent>[],
+      );
     }
   }
 
@@ -795,6 +812,10 @@ class SyncEngineImpl implements SyncEngine {
       () => SplayTreeSet<SyncEvent>(_compare),
     );
     if (!set.add(event)) return;
+    final cut = removalCutOf(event);
+    if (cut != null) {
+      _cutRefs.putIfAbsent(event.groupId, () => <String>{}).add(cut);
+    }
     final byAuthor = _lastAuthorEvent.putIfAbsent(
       event.groupId,
       () => <String, SyncEvent>{},

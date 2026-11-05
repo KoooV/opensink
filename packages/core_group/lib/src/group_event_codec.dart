@@ -172,8 +172,13 @@ class GroupEventCodec {
     _ => null,
   };
 
-  Result<Uint8List, GroupSyncError> encode(GroupEvent event) {
-    final protoEvent = _toProto(event);
+  /// [cutEventId] заполняется только для `MemberRemoved`: последнее известное
+  /// событие удаляемого участника (DESIGN §Membership cut).
+  Result<Uint8List, GroupSyncError> encode(
+    GroupEvent event, {
+    String cutEventId = '',
+  }) {
+    final protoEvent = _toProto(event, cutEventId: cutEventId);
     if (protoEvent.isErr) return Err(protoEvent.unwrapErr());
     return Ok(protoEvent.unwrap().toBytes());
   }
@@ -199,7 +204,10 @@ class GroupEventCodec {
     }
   }
 
-  Result<proto.GroupEvent, GroupSyncError> _toProto(GroupEvent event) {
+  Result<proto.GroupEvent, GroupSyncError> _toProto(
+    GroupEvent event, {
+    String cutEventId = '',
+  }) {
     final kind = kindOf(event);
     final base = proto.GroupEvent(
       id: event.id.value,
@@ -224,6 +232,7 @@ class GroupEventCodec {
       MemberRemoved e => base.copyWith(
         userId: e.userId.value,
         domainPrevId: prev,
+        cutEventId: cutEventId,
       ),
       ChannelCreated e => base.copyWith(
         channelId: e.channelId.value,
