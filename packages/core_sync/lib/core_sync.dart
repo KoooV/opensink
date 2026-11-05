@@ -2,6 +2,7 @@ library;
 
 export 'src/bytes.dart';
 export 'src/chat_codec.dart';
+export 'src/chat_compaction.dart';
 export 'src/chat_notification_router.dart';
 export 'src/chat_projection.dart';
 export 'src/file_chunk_cipher.dart';
