@@ -29,7 +29,9 @@ void main() {
       (await service.seed(manifest, bytes, groupId: 'group-a')).isOk,
       isTrue,
     );
-    expect(await store.totalBytesForGroup('group-a'), bytes.length);
+    final stored =
+        bytes.length + manifest.chunkCount * FileChunkCipher.overhead;
+    expect(await store.totalBytesForGroup('group-a'), stored);
 
     final destination = MemoryBlobStore();
     final receiver = FileTransferServiceImpl(store: destination);
@@ -38,7 +40,7 @@ void main() {
     ], groupId: 'group-a');
     expect(downloaded.isOk, isTrue);
     expect(downloaded.unwrap().completed, isTrue);
-    expect(await destination.totalBytesForGroup('group-a'), bytes.length);
+    expect(await destination.totalBytesForGroup('group-a'), stored);
   });
 
   test('конфликт manifest.groupId и явного groupId отклоняется', () async {

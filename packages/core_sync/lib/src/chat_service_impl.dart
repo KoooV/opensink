@@ -5,6 +5,7 @@ import 'package:core_domain/core_domain.dart';
 
 import 'bytes.dart';
 import 'chat_codec.dart';
+import 'file_chunk_cipher.dart';
 import 'chat_projection.dart';
 import 'sync_engine_impl.dart';
 import 'sync_event.dart';
@@ -277,6 +278,13 @@ class ChatServiceImpl implements ChatService {
     for (final attachment in attachments) {
       if (attachment.fileId.isEmpty || attachment.size < 0) {
         return const InvalidMessage('invalid attachment');
+      }
+      if (attachment.fileKey.length != FileChunkCipher.keyLength) {
+        return const InvalidMessage('missing file key');
+      }
+      if (attachment.thumbnailId.isNotEmpty &&
+          attachment.thumbnailKey.length != FileChunkCipher.keyLength) {
+        return const InvalidMessage('missing thumbnail key');
       }
     }
     return null;

@@ -4,6 +4,8 @@ import 'dart:typed_data';
 import 'package:core_domain/core_domain.dart';
 import 'package:core_protocol/core_protocol.dart';
 
+import 'file_chunk_cipher.dart';
+
 class ChatPayload {
   const ChatPayload({
     required this.text,
@@ -135,6 +137,10 @@ class ChatPayloadCodec {
     if (attachment.thumbnailId.isNotEmpty) {
       writer.writeStringField(7, attachment.thumbnailId);
     }
+    writer.writeBytesField(8, Uint8List.fromList(attachment.fileKey));
+    if (attachment.thumbnailKey.isNotEmpty) {
+      writer.writeBytesField(9, Uint8List.fromList(attachment.thumbnailKey));
+    }
     return writer.finish();
   }
 
@@ -148,6 +154,8 @@ class ChatPayloadCodec {
       var chunkSize = 0;
       var chunkCount = 0;
       var thumbnailId = '';
+      var fileKey = const <int>[];
+      var thumbnailKey = const <int>[];
       while (true) {
         final tag = reader.readTag();
         if (tag == null) break;
@@ -167,11 +175,21 @@ class ChatPayloadCodec {
             chunkCount = reader.readVarint();
           case 7:
             thumbnailId = reader.readStringField();
+          case 8:
+            fileKey = reader.readBytes();
+          case 9:
+            thumbnailKey = reader.readBytes();
           default:
             reader.consumeField(wireType);
         }
       }
+      // Fail-closed: вложение без ключей файла/миниатюры не принимается.
       if (fileId.isEmpty) return null;
+      if (fileKey.length != FileChunkCipher.keyLength) return null;
+      if (thumbnailId.isNotEmpty &&
+          thumbnailKey.length != FileChunkCipher.keyLength) {
+        return null;
+      }
       return ChatAttachment(
         fileId: fileId,
         fileName: fileName,
@@ -180,6 +198,8 @@ class ChatPayloadCodec {
         chunkSize: chunkSize,
         chunkCount: chunkCount,
         thumbnailId: thumbnailId,
+        fileKey: fileKey,
+        thumbnailKey: thumbnailKey,
       );
     } catch (_) {
       return null;

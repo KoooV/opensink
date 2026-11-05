@@ -9,6 +9,8 @@ class ChatAttachment {
     required this.chunkSize,
     required this.chunkCount,
     this.thumbnailId = '',
+    this.fileKey = const <int>[],
+    this.thumbnailKey = const <int>[],
   });
 
   final String fileId;
@@ -18,6 +20,12 @@ class ChatAttachment {
   final int chunkSize;
   final int chunkCount;
   final String thumbnailId;
+
+  /// 32-байтный ключ файла (обязателен для отправки).
+  final List<int> fileKey;
+
+  /// 32-байтный ключ миниатюры; обязателен, если задан [thumbnailId].
+  final List<int> thumbnailKey;
 }
 
 class ChatMessage {

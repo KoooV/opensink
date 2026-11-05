@@ -9,6 +9,8 @@ environment:
 
 dependencies:
   collection: ^1.19.0
+  core_crypto:
+    path: ../core_crypto
   core_domain:
     path: ../core_domain
   core_protocol:
@@ -16,10 +18,10 @@ dependencies:
   core_storage:
     path: ../core_storage
   crypto: ^3.0.0
+  cryptography: ^2.9.0
   meta: ^1.15.0
 
 dev_dependencies:
-  cryptography: ^2.9.0
   drift: ^2.17.0
   platform_web:
     path: ../platform_web

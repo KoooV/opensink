@@ -4,6 +4,7 @@ import 'package:core_domain/core_domain.dart';
 import 'package:crypto/crypto.dart';
 
 import 'bytes.dart';
+import 'file_chunk_cipher.dart';
 
 class FileTransferServiceImpl implements FileTransferService {
   FileTransferServiceImpl({
@@ -17,6 +18,7 @@ class FileTransferServiceImpl implements FileTransferService {
   final int? maxStoreBytes;
   final int? maxGroupStoreBytes;
   final ThumbnailGenerator? thumbnails;
+  final FileChunkCipher _cipher = FileChunkCipher();
 
   @override
   Future<Result<FileManifest, FileTransferError>> prepare(
@@ -53,6 +55,7 @@ class FileTransferServiceImpl implements FileTransferService {
         chunkCount: leafHashes.length,
         leafHashes: List<String>.unmodifiable(leafHashes),
         groupId: groupId,
+        fileKey: FileChunkCipher.newKey(),
       ),
     );
   }
@@ -82,10 +85,18 @@ class FileTransferServiceImpl implements FileTransferService {
       final end = (offset + manifest.chunkSize < bytes.length)
           ? offset + manifest.chunkSize
           : bytes.length;
+      final sealed = await _cipher.seal(
+        key: manifest.fileKey,
+        fileId: manifest.fileId,
+        index: index,
+        size: manifest.size,
+        plaintext: Uint8List.fromList(bytes.sublist(offset, end)),
+      );
+      if (sealed.isErr) return Err(InvalidManifest(sealed.unwrapErr().reason));
       await store.writeChunk(
         manifest.fileId,
         index,
-        bytes.sublist(offset, end),
+        sealed.unwrap(),
         groupId: effectiveGroup,
       );
     }
@@ -184,9 +195,16 @@ class FileTransferServiceImpl implements FileTransferService {
         continue;
       }
       if (data == null) continue;
-      final expected = _chunkLength(manifest, index);
-      if (data.length != expected) continue;
-      final hash = sha256.convert(data).toString();
+      if (data.length != _storedLength(manifest, index)) continue;
+      final opened = await _cipher.open(
+        key: manifest.fileKey,
+        fileId: manifest.fileId,
+        index: index,
+        size: manifest.size,
+        ciphertext: data,
+      );
+      if (opened.isErr) continue;
+      final hash = sha256.convert(opened.unwrap()).toString();
       if (hash != manifest.leafHashes[index]) continue;
       await store.writeChunk(
         manifest.fileId,
@@ -240,8 +258,17 @@ class FileTransferServiceImpl implements FileTransferService {
       if (!received.contains(index)) {
         return const Err(SourcesExhausted(<int>[]));
       }
-      final chunk = await store.readChunk(manifest.fileId, index);
-      if (chunk == null) return const Err(SourcesExhausted(<int>[]));
+      final stored = await store.readChunk(manifest.fileId, index);
+      if (stored == null) return const Err(SourcesExhausted(<int>[]));
+      final opened = await _cipher.open(
+        key: manifest.fileKey,
+        fileId: manifest.fileId,
+        index: index,
+        size: manifest.size,
+        ciphertext: stored,
+      );
+      if (opened.isErr) return const Err(InvalidManifest('chunk auth failed'));
+      final chunk = opened.unwrap();
       final hash = sha256.convert(chunk).toString();
       if (hash != manifest.leafHashes[index]) {
         return const Err(InvalidManifest('chunk hash mismatch'));
@@ -309,6 +336,9 @@ class FileTransferServiceImpl implements FileTransferService {
     if (_merkleRoot(manifest.leafHashes) != manifest.fileId) {
       return const InvalidManifest('root mismatch');
     }
+    if (manifest.fileKey.length != FileChunkCipher.keyLength) {
+      return const InvalidManifest('missing file key');
+    }
     return null;
   }
 
@@ -334,10 +364,14 @@ class FileTransferServiceImpl implements FileTransferService {
     var total = 0;
     for (var index = 0; index < manifest.chunkCount; index++) {
       if (received.contains(index)) continue;
-      total += _chunkLength(manifest, index);
+      total += _storedLength(manifest, index);
     }
     return total;
   }
+
+  /// Размер чанка в хранилище: plaintext + nonce + MAC.
+  int _storedLength(FileManifest manifest, int index) =>
+      _chunkLength(manifest, index) + FileChunkCipher.overhead;
 
   int _chunkLength(FileManifest manifest, int index) {
     final offset = index * manifest.chunkSize;

@@ -13,6 +13,7 @@ class FileManifest {
     required this.chunkCount,
     required this.leafHashes,
     this.groupId = '',
+    this.fileKey = const <int>[],
   });
 
   final String fileId;
@@ -25,6 +26,10 @@ class FileManifest {
 
   /// Группа, к которой относится блоб (для групповой квоты).
   final String groupId;
+
+  /// Случайный 32-байтный ключ файла для XChaCha20-Poly1305 чанков.
+  /// Передаётся только внутри зашифрованного `ChatPayload`.
+  final List<int> fileKey;
 }
 
 class FileTransferResult {

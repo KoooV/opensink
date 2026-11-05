@@ -6,6 +6,7 @@ import 'package:app/notifications/foreground_state.dart';
 import 'package:app/notifications/in_app_notification_service.dart';
 import 'package:core_domain/core_domain.dart';
 import 'package:core_storage/core_storage.dart';
+import 'package:core_sync/core_sync.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -39,7 +40,11 @@ void main() {
 
       final restored = (await files.readAll(manifest)).unwrap();
       expect(restored, orderedEquals(bytes));
-      expect(await blobStore.totalBytes(), bytes.length);
+      // В хранилище лежит шифротекст: plaintext + nonce/MAC на чанк.
+      expect(
+        await blobStore.totalBytes(),
+        bytes.length + manifest.chunkCount * FileChunkCipher.overhead,
+      );
     },
   );
 

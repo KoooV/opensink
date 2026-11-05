@@ -52,57 +52,60 @@ Future<void> _setUpGroup(List<SyncEngineImpl> engines) async {
 }
 
 void main() {
-  test('preview: миниатюра изображения генерируется и передаётся пиру', () async {
-    final generator = FakeThumbnailGenerator()
-      ..next = ImageThumbnail(
-        bytes: Uint8List.fromList(
-          List<int>.generate(4096, (index) => (index * 7 + 3) & 0xff),
-        ),
-        width: 128,
-        height: 64,
-        mimeType: 'image/jpeg',
+  test(
+    'preview: миниатюра изображения генерируется и передаётся пиру',
+    () async {
+      final generator = FakeThumbnailGenerator()
+        ..next = ImageThumbnail(
+          bytes: Uint8List.fromList(
+            List<int>.generate(4096, (index) => (index * 7 + 3) & 0xff),
+          ),
+          width: 128,
+          height: 64,
+          mimeType: 'image/jpeg',
+        );
+      final a = FileTransferServiceImpl(
+        store: MemoryBlobStore(),
+        thumbnails: generator,
       );
-    final a = FileTransferServiceImpl(
-      store: MemoryBlobStore(),
-      thumbnails: generator,
-    );
-    final bytes = Uint8List.fromList(
-      List<int>.generate(64 * 1024, (index) => index & 0xff),
-    );
-    final source = (await a.prepare(
-      bytes,
-      fileName: 'photo.png',
-      mimeType: 'image/png',
-    )).unwrap();
-    await a.seed(source, bytes);
+      final bytes = Uint8List.fromList(
+        List<int>.generate(64 * 1024, (index) => index & 0xff),
+      );
+      final source = (await a.prepare(
+        bytes,
+        fileName: 'photo.png',
+        mimeType: 'image/png',
+      )).unwrap();
+      await a.seed(source, bytes);
 
-    final previewResult = await a.preview(source, bytes);
-    expect(previewResult.isOk, isTrue);
-    final thumbnail = previewResult.unwrap();
-    expect(thumbnail, isNotNull);
-    expect(thumbnail!.width, 128);
-    expect(thumbnail.mimeType, 'image/jpeg');
+      final previewResult = await a.preview(source, bytes);
+      expect(previewResult.isOk, isTrue);
+      final thumbnail = previewResult.unwrap();
+      expect(thumbnail, isNotNull);
+      expect(thumbnail!.width, 128);
+      expect(thumbnail.mimeType, 'image/jpeg');
 
-    final thumbnailManifest = (await a.prepare(
-      thumbnail.bytes,
-      fileName: 'photo.png.thumb',
-      mimeType: thumbnail.mimeType,
-    )).unwrap();
-    await a.seed(thumbnailManifest, thumbnail.bytes);
+      final thumbnailManifest = (await a.prepare(
+        thumbnail.bytes,
+        fileName: 'photo.png.thumb',
+        mimeType: thumbnail.mimeType,
+      )).unwrap();
+      await a.seed(thumbnailManifest, thumbnail.bytes);
 
-    final b = FileTransferServiceImpl(store: MemoryBlobStore());
-    final downloaded = await b.download(thumbnailManifest, <BlobSource>[
-      _StoreSource('a', a.store),
-    ]);
-    expect(downloaded.unwrap().completed, isTrue);
-    expect(
-      (await b.readAll(thumbnailManifest)).unwrap(),
-      orderedEquals(thumbnail.bytes),
-    );
+      final b = FileTransferServiceImpl(store: MemoryBlobStore());
+      final downloaded = await b.download(thumbnailManifest, <BlobSource>[
+        _StoreSource('a', a.store),
+      ]);
+      expect(downloaded.unwrap().completed, isTrue);
+      expect(
+        (await b.readAll(thumbnailManifest)).unwrap(),
+        orderedEquals(thumbnail.bytes),
+      );
 
-    await a.close();
-    await b.close();
-  });
+      await a.close();
+      await b.close();
+    },
+  );
 
   test('preview: не изображение или нет генератора — null', () async {
     final generator = FakeThumbnailGenerator();
@@ -249,6 +252,8 @@ void main() {
         chunkSize: manifest.chunkSize,
         chunkCount: manifest.chunkCount,
         thumbnailId: thumbnailManifest.fileId,
+        fileKey: manifest.fileKey,
+        thumbnailKey: thumbnailManifest.fileKey,
       );
 
       final sent = await a.chat.send(
@@ -270,10 +275,7 @@ void main() {
         (await b.chat.setReaction(_group, _channel, messageId, ':+1:')).isOk,
         isTrue,
       );
-      expect(
-        (await c.chat.markRead(_group, _channel, replyId)).isOk,
-        isTrue,
-      );
+      expect((await c.chat.markRead(_group, _channel, replyId)).isOk, isTrue);
       expect(
         (await a.chat.edit(_group, _channel, messageId, 'файл обновлён')).isOk,
         isTrue,
@@ -288,15 +290,15 @@ void main() {
         expect(original.id, messageId);
         expect(original.edited, isTrue);
         expect(original.content, 'файл обновлён');
-        expect(original.attachments.single.thumbnailId, thumbnailManifest.fileId);
+        expect(
+          original.attachments.single.thumbnailId,
+          thumbnailManifest.fileId,
+        );
         expect(original.reactions[':+1:'], contains(b.identity.author.value));
         final deleted = view.messages.last;
         expect(deleted.id, replyId);
         expect(deleted.deleted, isTrue);
-        expect(
-          view.readMarkers[c.identity.author.value]?.messageId,
-          replyId,
-        );
+        expect(view.readMarkers[c.identity.author.value]?.messageId, replyId);
       }
 
       final failing = _StoreSource('a', fileA.store, failAfter: 200);
@@ -304,20 +306,17 @@ void main() {
       expect(first.unwrap().completed, isFalse);
       expect(first.unwrap().received, greaterThan(0));
 
-      final resumed = await fileB.download(
-        manifest,
-        [_StoreSource('c', fileC.store)],
-        window: 16,
-      );
+      final resumed = await fileB.download(manifest, [
+        _StoreSource('c', fileC.store),
+      ], window: 16);
       expect(resumed.unwrap().completed, isTrue);
       final restored = (await fileB.readAll(manifest)).unwrap();
       expect(restored.length, size);
       expect(restored, orderedEquals(bytes));
 
-      final thumbnailDownload = await fileB.download(
-        thumbnailManifest,
-        [_StoreSource('c', fileC.store)],
-      );
+      final thumbnailDownload = await fileB.download(thumbnailManifest, [
+        _StoreSource('c', fileC.store),
+      ]);
       expect(thumbnailDownload.unwrap().completed, isTrue);
       expect(
         (await fileB.readAll(thumbnailManifest)).unwrap(),
