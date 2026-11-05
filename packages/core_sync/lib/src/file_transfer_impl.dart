@@ -7,6 +7,11 @@ import 'package:crypto/crypto.dart';
 import 'bytes.dart';
 import 'file_chunk_cipher.dart';
 
+/// Квоты локального хранилища блобов (шифротекст). Общая — на устройство,
+/// групповая — на одну группу; групповая вмещает один максимальный файл.
+const int defaultBlobStoreQuotaBytes = 512 * 1024 * 1024;
+const int defaultBlobGroupQuotaBytes = 256 * 1024 * 1024;
+
 class FileTransferServiceImpl implements FileTransferService {
   FileTransferServiceImpl({
     required this.store,

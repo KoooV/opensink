@@ -159,15 +159,7 @@ class SyncEngineImpl implements SyncEngine {
     for (final groupId in _groupIds.toList()) {
       await _ensureGroup(groupId);
       for (final channelId in _channelsOf(groupId)) {
-        session.enqueue(
-          WindowRequestFrame(
-            requestId: session.nextRequestId(),
-            groupId: groupId,
-            channelId: channelId,
-            limit: priorityWindow,
-          ),
-          high: true,
-        );
+        _requestWindow(session, groupId, channelId, priorityWindow);
       }
       session.enqueue(
         SummaryFrame(groupId: groupId, ranges: _buildSummary(groupId)),
@@ -202,16 +194,37 @@ class SyncEngineImpl implements SyncEngine {
     await _ensureGroup(groupId);
     final n = limit ?? priorityWindow;
     for (final session in _links.values.toList()) {
-      session.enqueue(
-        WindowRequestFrame(
-          requestId: session.nextRequestId(),
-          groupId: groupId,
-          channelId: channelId,
-          limit: n,
-        ),
-        high: true,
-      );
+      _requestWindow(session, groupId, channelId, n);
     }
+  }
+
+  /// Отправляет window-запрос и регистрирует его солицитованное состояние:
+  /// ответ на него принимается мимо ingress-лимита не больше [limit] событий.
+  void _requestWindow(
+    _LinkSession session,
+    GroupId groupId,
+    ChannelId channelId,
+    int limit,
+  ) {
+    final requestId = session.nextRequestId();
+    session.registerRangeRequest(
+      requestId,
+      'window:$groupId:$channelId',
+      groupId,
+      0,
+      maxSyncHlcPhysical,
+      channelId: channelId,
+      budget: math.min(math.max(0, limit), maxSolicitedEventsPerRequest),
+    );
+    session.enqueue(
+      WindowRequestFrame(
+        requestId: requestId,
+        groupId: groupId,
+        channelId: channelId,
+        limit: limit,
+      ),
+      high: true,
+    );
   }
 
   /// Явный запрос истории группы (UI: прокрутка вверх / открытие канала).
@@ -466,6 +479,7 @@ class SyncEngineImpl implements SyncEngine {
   Future<Result<IngestResult, SyncError>> _ingest(
     SyncEvent event, {
     String? sourcePeer,
+    bool enforceRate = true,
   }) async {
     if (_closed) {
       return const Err(StorageWriteFailure('engine is closed'));
@@ -478,6 +492,11 @@ class SyncEngineImpl implements SyncEngine {
       return const Ok(IngestResult(IngestOutcome.pending));
     }
 
+    // Конверт и подпись проверяются до загрузки группы: чужой или подделанный
+    // groupId не должен заставлять читать стор.
+    final envelope = await _pipeline.verifyEnvelope(event);
+    if (envelope.isErr) return Err(envelope.unwrapErr());
+
     await _ensureGroup(event.groupId);
     final known =
         _events[event.groupId]?.any((known) => known.id.value == id) ?? false;
@@ -488,11 +507,13 @@ class SyncEngineImpl implements SyncEngine {
         UnpinnedGroupQuarantine(event.groupId.value, maxUnpinnedGroupEvents),
       );
     }
-    final result = await _pipeline.ingest(event);
+    // Корень проверяется конвейером непосредственно перед записью.
+    final result = await _pipeline.ingest(
+      event,
+      enforceRate: enforceRate,
+      envelopeVerified: true,
+    );
     if (result.isErr) return result;
-
-    final lateRootError = _checkRoot(event);
-    if (lateRootError != null) return Err(lateRootError);
 
     final outcome = result.unwrap().outcome;
     switch (outcome) {
@@ -814,12 +835,15 @@ class SyncEngineImpl implements SyncEngine {
     final digest = newestMismatch;
     final key = '${frame.groupId.value}:${digest.fromHlc}:${digest.toHlc}';
     final requestId = session.nextRequestId();
+    // Сводку присылает пир, поэтому обход лимита автора не даём: ответ
+    // проходит под обычным ingress-лимитом.
     session.registerRangeRequest(
       requestId,
       key,
       frame.groupId,
       digest.fromHlc,
       digest.toHlc,
+      budget: 0,
     );
     session.enqueue(
       RangeRequestFrame(
@@ -897,9 +921,22 @@ class SyncEngineImpl implements SyncEngine {
   }
 
   Future<void> _onEvents(_LinkSession session, EventsFrame frame) async {
+    // Ответ на наш range-запрос: объём ограничен кадром и курсором, поэтому
+    // ingress-лимит автора не применяется. Иначе курсор уйдёт дальше и
+    // отброшенные события не будут запрошены повторно.
+    final state = session.rangeRequest(frame.requestId);
     final inserted = <SyncEvent>[];
     for (final event in frame.events) {
-      final result = await _ingest(event, sourcePeer: session.peerId);
+      // Обход лимита только для событий нашего запроса в его диапазоне и в
+      // пределах бюджета; подделка requestId не даёт безлимитного потока.
+      final bypass =
+          state != null && state.remainingSolicited > 0 && state.covers(event);
+      if (bypass) state.remainingSolicited--;
+      final result = await _ingest(
+        event,
+        sourcePeer: session.peerId,
+        enforceRate: !bypass,
+      );
       if (result.isOk && result.unwrap().isInserted) {
         inserted.add(event);
       }
@@ -908,7 +945,6 @@ class SyncEngineImpl implements SyncEngine {
       await _broadcastGossip(inserted, excludePeer: session.peerId, hops: 1);
     }
 
-    final state = session.rangeRequest(frame.requestId);
     if (!frame.more || state == null) {
       session.completeRangeRequest(frame.requestId);
       return;
@@ -918,6 +954,7 @@ class SyncEngineImpl implements SyncEngine {
       return;
     }
 
+    state.lastActivityMs = _nowMs();
     session.enqueue(
       RangeRequestFrame(
         requestId: frame.requestId,
@@ -1025,20 +1062,50 @@ class SyncEngineImpl implements SyncEngine {
 int _compare(SyncEvent a, SyncEvent b) => a.compareTo(b);
 
 class _RangeRequestState {
-  const _RangeRequestState({
+  _RangeRequestState({
     required this.key,
     required this.groupId,
     required this.fromHlc,
     required this.toHlc,
+    required int budget,
+    required this.lastActivityMs,
     this.channelId,
-  });
+  }) : remainingSolicited = budget;
+
+  /// Время последней активности (запрос или принятая страница) по часам
+  /// движка `_nowMs` (по умолчанию wall-clock; откат часов продлевает TTL,
+  /// см. OPEN_QUESTIONS). Размер карты ограничен [maxOpenRangeRequests].
+  int lastActivityMs;
 
   final String key;
   final GroupId groupId;
   final int fromHlc;
   final int toHlc;
   final ChannelId? channelId;
+
+  /// Сколько событий этого запроса ещё можно принять мимо ingress-лимита.
+  int remainingSolicited;
+
+  /// Событие относится к запрошенному диапазону группы и канала.
+  bool covers(SyncEvent event) {
+    if (event.groupId != groupId) return false;
+    final ms = event.hlc.physicalMs;
+    if (ms < fromHlc || ms > toHlc) return false;
+    final channel = channelId;
+    return channel == null || event.channelId == channel;
+  }
 }
+
+/// Верхняя граница событий, которые солицитованный range-ответ может
+/// принять мимо ingress-лимита автора. Дальше действует обычный лимит.
+const int maxSolicitedEventsPerRequest = 1024;
+
+/// Срок жизни незавершённого range/window-запроса без активности.
+const Duration maxRangeRequestAge = Duration(seconds: 60);
+
+/// Верхняя граница открытых range/window-запросов на сессию. Самый старый
+/// вытесняется; его ответ пойдёт под обычным ingress-лимитом.
+const int maxOpenRangeRequests = 64;
 
 class _Outbound {
   _Outbound(this.frame);
@@ -1159,18 +1226,35 @@ class _LinkSession {
     int fromHlc,
     int toHlc, {
     ChannelId? channelId,
+    int budget = maxSolicitedEventsPerRequest,
   }) {
+    _sweepRangeRequests();
+    while (_rangeRequests.length >= maxOpenRangeRequests) {
+      _rangeRequests.remove(_rangeRequests.keys.first);
+    }
     _rangeRequests[requestId] = _RangeRequestState(
       key: key,
       groupId: groupId,
       fromHlc: fromHlc,
       toHlc: toHlc,
+      budget: budget,
+      lastActivityMs: engine._nowMs(),
       channelId: channelId,
     );
   }
 
-  _RangeRequestState? rangeRequest(String requestId) =>
-      _rangeRequests[requestId];
+  _RangeRequestState? rangeRequest(String requestId) {
+    _sweepRangeRequests();
+    return _rangeRequests[requestId];
+  }
+
+  void _sweepRangeRequests() {
+    final now = engine._nowMs();
+    _rangeRequests.removeWhere(
+      (_, state) =>
+          now - state.lastActivityMs > maxRangeRequestAge.inMilliseconds,
+    );
+  }
 
   void completeRangeRequest(String requestId) {
     _rangeRequests.remove(requestId);

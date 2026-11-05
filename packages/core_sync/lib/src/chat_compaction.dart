@@ -41,7 +41,12 @@ String? _supersessionKey(SyncEvent event, ChatPayloadCodec codec) {
       final channel = event.channelId;
       final target = event.targetId;
       if (channel == null || target == null || target.isEmpty) return null;
-      return jsonEncode(['read', channel.value, event.authorId.value]);
+      return jsonEncode([
+        'read',
+        event.groupId.value,
+        channel.value,
+        event.authorId.value,
+      ]);
     case SyncEventKind.messageReactionSet:
       final target = event.targetId;
       if (target == null) return null;
@@ -49,6 +54,7 @@ String? _supersessionKey(SyncEvent event, ChatPayloadCodec codec) {
       if (payload == null || payload.emoji.isEmpty) return null;
       return jsonEncode([
         'reaction',
+        event.groupId.value,
         target,
         payload.emoji,
         event.authorId.value,

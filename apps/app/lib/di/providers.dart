@@ -274,7 +274,7 @@ final blobStoreProvider = FutureProvider<BlobStore>((ref) async {
 });
 
 /// Ограничение локального хранилища блобов (общее для устройства).
-const int blobStoreQuotaBytes = 512 * 1024 * 1024;
+const int blobStoreQuotaBytes = defaultBlobStoreQuotaBytes;
 
 final fileTransferServiceProvider = FutureProvider<FileTransferService>((
   ref,
@@ -283,6 +283,7 @@ final fileTransferServiceProvider = FutureProvider<FileTransferService>((
   final service = FileTransferServiceImpl(
     store: store,
     maxStoreBytes: blobStoreQuotaBytes,
+    maxGroupStoreBytes: defaultBlobGroupQuotaBytes,
     thumbnails: const FlutterThumbnailGenerator(),
   );
   ref.onDispose(() => unawaited(service.close()));

@@ -24,14 +24,16 @@
 - core_group/app: identity-bound X3DH из seed identity, `E2eSenderKeyChannel`+direct/relay адаптер (per-group, per-peer очередь), bundle в presence, app-scope binding, handshake-retry, DI и приём sender keys, явный `groupId` в seed/download; poll: ACK/старые чанки открыты; 73 app тестов.
 - core_crypto/app: персист E2E-сессий (`E2eSessionStore`, StateVault+SecureKeyStore, scope identity, ленивый restore, fail-closed запись, удаление повреждённых, `established` при восстановлении); core_crypto 211, app 73.
 - Layer-10: `FileTransferService.preview` через `ThumbnailGenerator` (не-изображение/нет генератора → null), `ThumbnailFailed`; 3-peer сценарий чат+50 МиБ с превью, обрывом и докачкой, analyze чисто.
+- core_sync review 2026-11-05: envelope до загрузки группы, rootCheck до записи, TTL range/window-запросов, window под бюджетом limit (`review_open_items_test`).
 - Layer-10 poll (готовность): Flutter codec в apps/app, проверка хэшей в preview, production-файлы блокированы до file-key/AAD, timeout источников, in-memory приёмка (OPEN_QUESTIONS, DESIGN §10).
 - Layer-10 приёмка (layer10_acceptance_test, 7 AC): лимит чата 120/мин, offline при close presence, квота под гонкой (serialized write), превью по maxEdge/maxBytes; core_sync 79 зелёных.
 - Layer-10: production `FlutterThumbnailGenerator`+DI, fail-closed проверка хэшей в `preview`, timeout источников (default 30 с); тесты core_sync 64, app 77.
 - Layer-10: file-key/AAD: случайный fileKey+thumbnailKey в ChatAttachment (ChatPayload), XChaCha20-Poly1305 чанков, BlobStore хранит шифротекст; core_sync 72, app 77.
 - Layer-10 блокеры 2026-11-05 (core_sync): domain separation Merkle (0x00/0x01), `fileId = H(domain‖root‖size‖chunkSize‖chunkCount)`, отказ нехексовых листьев, `seed` через очередь записи; `layer10_blockers_test` 4/4, core_sync 83 зелёных. Poll 2026-11-05: fileId без миграции, seed целиком в очереди, duplicate-квота закрыта как Low (OPEN_QUESTIONS).
 - core_sync: `compactChatMarks` (максимум по (hlc,id) на ключ read/reactions), проекция не меняется, замер 2000+2000 событий → 1496+50; guard ingress 240/10 с; 87 тестов.
+- core_sync poll 2026-11-05 (ревью): ключ компакции с groupId, rate после dedup/prev, pending в окне, солицитованный обход по groupId/hlc/бюджету 1024, `defaultBlobGroupQuotaBytes` в DI; 8 тестов poll, core_sync зелёные.
 ## Дальше
 - `core_group/app`: ACK доставки sender key и groupId для уже полученных чанков.
-- `core_sync`: poll 2026-11-05 (компакция): баг ключа маркера без groupId; удаление superseded из стора блокировано (storage-триггеры запрещают DELETE, нужен /design с tombstones); квота на группу не передана в DI; рейт-лимит: membership до rate-check, range-ответы под лимитом (проверить потерю данных); квоты по замеру.
+- `core_sync`: `_ensureGroup` после проверки конверта, rootCheck перед записью, TTL 60 с и solicited-бюджет window; `review_open_items_test` 6/6, core_sync 101 зелёных. Открыто: квоты по замеру, удаление superseded (/design с tombstones).
 ## Открытые вопросы
 - Legacy GroupState; trusted time (Q36); аутентификация снапшота и fingerprints; ротация GroupSecret при удалении; Q39 (ротация); sender-key G-25…G-35; compaction: сброшенные id и tombstones, длина emoji в ключе (Low).
