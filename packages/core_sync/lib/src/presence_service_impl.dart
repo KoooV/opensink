@@ -70,11 +70,11 @@ class PresenceServiceImpl implements PresenceService {
     );
   }
 
-  Future<void> _publishPresence() async {
+  Future<void> _publishPresence({UserPresenceStatus? status}) async {
     final now = _nowMs();
     final event = EphemeralChatEvent.presence(
       userId: localUser,
-      status: _localStatus,
+      status: status ?? _localStatus,
       voiceChannelId: _localVoiceChannel?.value,
       expiresAtMs: now + presenceTtl.inMilliseconds,
     );
@@ -119,6 +119,7 @@ class PresenceServiceImpl implements PresenceService {
   @override
   Future<void> close() async {
     if (_closed) return;
+    await _publishPresence(status: UserPresenceStatus.offline);
     _closed = true;
     await _subscription?.cancel();
     _subscription = null;

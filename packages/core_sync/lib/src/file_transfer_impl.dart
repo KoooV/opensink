@@ -19,6 +19,14 @@ class FileTransferServiceImpl implements FileTransferService {
   final int? maxGroupStoreBytes;
   final ThumbnailGenerator? thumbnails;
   final FileChunkCipher _cipher = FileChunkCipher();
+  Future<void> _writeTail = Future<void>.value();
+
+  /// Выполняет проверку квоты и запись строго по очереди (без гонки check-then-write).
+  Future<T> _serialized<T>(Future<T> Function() action) {
+    final run = _writeTail.then((_) => action());
+    _writeTail = run.then((_) {}, onError: (_) {});
+    return run;
+  }
 
   @override
   Future<Result<FileManifest, FileTransferError>> prepare(
@@ -194,24 +202,31 @@ class FileTransferServiceImpl implements FileTransferService {
       } catch (_) {
         continue;
       }
-      if (data == null) continue;
-      if (data.length != _storedLength(manifest, index)) continue;
+      final bytes = data;
+      if (bytes == null) continue;
+      if (bytes.length != _storedLength(manifest, index)) continue;
       final opened = await _cipher.open(
         key: manifest.fileKey,
         fileId: manifest.fileId,
         index: index,
         size: manifest.size,
-        ciphertext: data,
+        ciphertext: bytes,
       );
       if (opened.isErr) continue;
       final hash = sha256.convert(opened.unwrap()).toString();
       if (hash != manifest.leafHashes[index]) continue;
-      await store.writeChunk(
-        manifest.fileId,
-        index,
-        data,
-        groupId: effectiveGroup,
-      );
+      final stored = await _serialized(() async {
+        final quota = await _checkQuota(effectiveGroup, bytes.length);
+        if (quota != null) return false;
+        await store.writeChunk(
+          manifest.fileId,
+          index,
+          bytes,
+          groupId: effectiveGroup,
+        );
+        return true;
+      });
+      if (!stored) return false;
       chunksBySource[source.peerId] = (chunksBySource[source.peerId] ?? 0) + 1;
       return true;
     }
@@ -243,7 +258,14 @@ class FileTransferServiceImpl implements FileTransferService {
       maxBytes: maxBytes,
     );
     if (generated.isErr) return Err(ThumbnailFailed(generated.unwrapErr()));
-    return Ok(generated.unwrap());
+    final thumb = generated.unwrap();
+    if (thumb != null &&
+        (thumb.bytes.length > maxBytes ||
+            thumb.width > maxEdge ||
+            thumb.height > maxEdge)) {
+      return const Err(ThumbnailFailed(ThumbnailTooLarge()));
+    }
+    return Ok(thumb);
   }
 
   @override

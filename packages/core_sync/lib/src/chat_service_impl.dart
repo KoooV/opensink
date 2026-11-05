@@ -16,8 +16,8 @@ class ChatServiceImpl implements ChatService {
     required this.localUser,
     this.bus,
     int Function()? nowMs,
-    this.maxMessagesPerWindow = 10,
-    this.rateWindow = const Duration(seconds: 10),
+    this.maxMessagesPerWindow = ChatLimits.maxMessagesPerMinute,
+    this.rateWindow = const Duration(minutes: 1),
     this.typingTtl = const Duration(seconds: 6),
     this.codec = const ChatPayloadCodec(),
   }) : _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);

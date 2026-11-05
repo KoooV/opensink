@@ -24,6 +24,7 @@
 - core_crypto/app: персист E2E-сессий (`E2eSessionStore`, StateVault+SecureKeyStore, scope identity, ленивый restore, fail-closed запись, удаление повреждённых, `established` при восстановлении); core_crypto 211, app 73.
 - Layer-10: `FileTransferService.preview` через `ThumbnailGenerator` (не-изображение/нет генератора → null), `ThumbnailFailed`; 3-peer сценарий чат+50 МиБ с превью, обрывом и докачкой, analyze чисто.
 - Layer-10 poll (готовность): Flutter codec в apps/app, проверка хэшей в preview, production-файлы блокированы до file-key/AAD, timeout источников, in-memory приёмка (OPEN_QUESTIONS, DESIGN §10).
+- Layer-10 приёмка (layer10_acceptance_test, 7 AC): лимит чата 120/мин, offline при close presence, квота под гонкой (serialized write), превью по maxEdge/maxBytes; core_sync 79 зелёных.
 - Layer-10: production `FlutterThumbnailGenerator`+DI, fail-closed проверка хэшей в `preview`, timeout источников (default 30 с); тесты core_sync 64, app 77.
 - Layer-10: file-key/AAD: случайный fileKey+thumbnailKey в ChatAttachment (ChatPayload), XChaCha20-Poly1305 чанков, BlobStore хранит шифротекст; core_sync 72, app 77.
 ## Дальше

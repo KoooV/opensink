@@ -269,3 +269,25 @@ approval-заявок и QR инвайта реализован. Режим appr
 | Шифрование файлов и миниатюр | Production-передача блокируется до реализации `file key` в `ChatPayload` и XChaCha20-Poly1305/AAD по DESIGN §10; in-memory тесты остаются plaintext. |
 | Медленные/зависшие источники | В `download` добавить опциональный timeout на запрос к источнику (default 30 с), затем пробовать следующий источник. |
 | Приёмка Layer-10 | In-memory сценарий 3 пиров достаточен для core-слоя; реальный WebRTC-транспорт и квоты проверяются отдельными E2E/CI. |
+
+## Решения poll 2026-11-05 (Layer-10: открытые вопросы и допущения)
+
+Вердикт: слой **не готов к production**. Приёмочные тесты (`layer10_acceptance_test.dart`, 7 AC) зелёные, но блокеры ниже открыты.
+
+| Пункт | Вердикт | Рекомендация |
+|---|---|---|
+| Вложения: `ChatAttachment` без `leafHashes`, получатель не проверяет чанки | Блокер | Листья в отдельный блоб по `fileId`; в событии только `fileId` и ключи. Два файла по 50 МиБ уже превышают `maxSyncEventBytes` (512 КиБ). |
+| Presence: нет heartbeat (пропадание через 90 с), нет production-шины, эфемерные события не подписаны | Блокер | Refresh с периодом TTL/2; реальная шина вместо `FakeEphemeralChatBus` (`providers.dart:391`); подпись ephemeral-событий. |
+| Merkle: нет domain separation листьев/узлов, `fileId` не связан с `size`/`chunkSize`/`chunkCount`, однолистовой файл 64 Б даёт тот же `fileId`, что двухлистовой (второй прообраз) | Решение до выпуска `fileId` | Префиксы 0x00/0x01; `fileId = H(domain ‖ root ‖ size ‖ chunkSize ‖ chunkCount)`. |
+| `hexDecode(leaf) ?? const []`: нехексовый лист даёт `fileId` пустого файла | Medium | Отвергать нехексовые листья в `_validate`, lowercase `^[0-9a-f]{64}$`. |
+| `preview` декодирует до проверки размера (decompression bomb) | Medium | Читать размеры из заголовка до декодирования, лимит `w*h` и памяти. |
+| `seed()` пишет без `_serialized`; исключение в `_serialized` не перехватывается в `_fetchVerified` | Medium | Обернуть запись `seed` в очередь; `try/catch` с возвратом `false`; таймаут действия в очереди. |
+| Дубликат уже сохранённого чанка учитывается в квоте повторно | Low | Пропускать индексы из `receivedChunks` до учёта квоты. |
+| Квота: `maxGroupStoreBytes` не подключена в DI (`providers.dart:283`) | Решение | Задать значение и передать в DI. |
+| Mentions не проверяются по членству | OK пока | Проверять `memberIds` из `engine.projection(groupId)` в `_validate`. |
+| Rate limit: локальный 120/мин (сбрасывается при `autoDispose`), ingress 240/10 с на автора, не-члены обходят лимит ротацией ключей, rate-check стоит до membership | Решение | Единое значение; membership до rate-check; лимит по автору на ingress. |
+| `close()` presence: `_closed` ставится после `publish`, при исключении подписка не снимается | Low | `try/finally` с отменой подписки. |
+| 50 МиБ-тест (AC4) ~30 с | OK, риск CI | Тег `slow` или явный таймаут. |
+
+Не проверено: `file_chunk_cipher.dart` (nonce, AAD, splicing/truncation) и `chat_codec.dart`. Крипто-ревью смотрело только git diff.
+Допущение: ревью `_validate` на `chunkCount`/`size` подтверждено (`file_transfer_impl.dart`, `expectedCount`); утверждение крипто-ревьюера об обратном отклонено.
