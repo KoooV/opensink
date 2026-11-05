@@ -10,6 +10,8 @@ import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../support/png_images.dart';
+
 void main() {
   test(
     'BlobStore и FileTransferService используют persistent storage',
@@ -38,6 +40,34 @@ void main() {
       final restored = (await files.readAll(manifest)).unwrap();
       expect(restored, orderedEquals(bytes));
       expect(await blobStore.totalBytes(), bytes.length);
+    },
+  );
+
+  test(
+    'FileTransferService использует production ThumbnailGenerator',
+    () async {
+      final db = AppDatabase(NativeDatabase.memory());
+      await db.open(backend: 'memory', isPersistent: false);
+      addTearDown(db.close);
+      final container = ProviderContainer(
+        overrides: [appDatabaseProvider.overrideWith((ref) async => db)],
+      );
+      addTearDown(container.dispose);
+
+      final files = await container.read(fileTransferServiceProvider.future);
+      final bytes = png8x4();
+      final manifest = (await files.prepare(
+        bytes,
+        fileName: 'photo.png',
+        mimeType: 'image/png',
+      )).unwrap();
+      expect((await files.seed(manifest, bytes)).isOk, isTrue);
+
+      final preview = (await files.preview(manifest, bytes)).unwrap();
+      expect(preview, isNotNull);
+      expect(preview!.width, 8);
+      expect(preview.height, 4);
+      expect(preview.mimeType, 'image/png');
     },
   );
 

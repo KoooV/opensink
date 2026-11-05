@@ -25,6 +25,7 @@ import '../group/sender_key_verifier.dart';
 import '../e2e/e2e_datagram_transport.dart';
 import '../e2e/e2e_sender_key_channel.dart';
 import '../e2e/secure_e2e_session_store.dart';
+import '../media/flutter_thumbnail_generator.dart';
 import '../notifications/chat_notification_bridge.dart';
 import '../notifications/foreground_notification_service.dart';
 import '../notifications/foreground_state.dart';
@@ -282,6 +283,7 @@ final fileTransferServiceProvider = FutureProvider<FileTransferService>((
   final service = FileTransferServiceImpl(
     store: store,
     maxStoreBytes: blobStoreQuotaBytes,
+    thumbnails: const FlutterThumbnailGenerator(),
   );
   ref.onDispose(() => unawaited(service.close()));
   return service;

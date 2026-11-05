@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:core_domain/core_domain.dart';
@@ -130,6 +131,64 @@ void main() {
 
     await service.close();
     await noGenerator.close();
+  });
+
+  test('preview: неверный хэш переданных байтов отклоняется', () async {
+    final generator = FakeThumbnailGenerator()
+      ..next = ImageThumbnail(
+        bytes: Uint8List.fromList(const <int>[1, 2, 3]),
+        width: 1,
+        height: 1,
+        mimeType: 'image/png',
+      );
+    final service = FileTransferServiceImpl(
+      store: MemoryBlobStore(),
+      thumbnails: generator,
+    );
+    final bytes = Uint8List.fromList(
+      List<int>.generate(4096, (index) => index & 0xff),
+    );
+    final manifest = (await service.prepare(
+      bytes,
+      fileName: 'photo.png',
+      mimeType: 'image/png',
+    )).unwrap();
+    final tampered = Uint8List.fromList(bytes);
+    tampered[0] ^= 0xff;
+
+    final result = await service.preview(manifest, tampered);
+    expect(result.isErr, isTrue);
+    expect(result.unwrapErr(), isA<InvalidManifest>());
+
+    await service.close();
+  });
+
+  test('download: timeout источника переключает на следующий', () async {
+    final source = FileTransferServiceImpl(store: MemoryBlobStore());
+    final bytes = Uint8List.fromList(
+      List<int>.generate(FileLimits.chunkSize * 2, (index) => index & 0xff),
+    );
+    final manifest = (await source.prepare(bytes)).unwrap();
+    await source.seed(manifest, bytes);
+
+    final hanging = _HangingSource();
+    final destination = FileTransferServiceImpl(store: MemoryBlobStore());
+    final result = await destination.download(
+      manifest,
+      <BlobSource>[hanging, _StoreSource('source', source.store)],
+      window: 1,
+      sourceTimeout: const Duration(milliseconds: 20),
+    );
+
+    expect(result.isOk, isTrue);
+    final transfer = result.unwrap();
+    expect(transfer.completed, isTrue);
+    expect(transfer.chunksBySource, {'source': manifest.chunkCount});
+    expect(hanging.calls, greaterThan(0));
+
+    hanging.release();
+    await source.close();
+    await destination.close();
   });
 
   test(
@@ -290,5 +349,23 @@ class _StoreSource implements BlobSource {
     requested.add(index);
     if (failAfter != null && requested.length > failAfter!) return null;
     return store.readChunk(fileId, index);
+  }
+}
+
+class _HangingSource implements BlobSource {
+  final Completer<List<int>?> _pending = Completer<List<int>?>();
+  int calls = 0;
+
+  @override
+  String get peerId => 'hanging';
+
+  @override
+  Future<List<int>?> fetchChunk(String fileId, int index) {
+    calls++;
+    return _pending.future;
+  }
+
+  void release() {
+    if (!_pending.isCompleted) _pending.complete(null);
   }
 }

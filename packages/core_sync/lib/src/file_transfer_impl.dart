@@ -99,6 +99,7 @@ class FileTransferServiceImpl implements FileTransferService {
     int maxSources = FileLimits.maxSources,
     int window = 8,
     String? groupId,
+    Duration? sourceTimeout = FileLimits.defaultSourceTimeout,
   }) async {
     final invalid = _validate(manifest);
     if (invalid != null) return Err(invalid);
@@ -138,6 +139,7 @@ class FileTransferServiceImpl implements FileTransferService {
             index,
             chunksBySource,
             effectiveGroup,
+            sourceTimeout,
           );
           return source;
         }),
@@ -166,6 +168,7 @@ class FileTransferServiceImpl implements FileTransferService {
     int index,
     Map<String, int> chunksBySource,
     String effectiveGroup,
+    Duration? sourceTimeout,
   ) async {
     if (sources.isEmpty) return false;
     final offset = index % sources.length;
@@ -173,7 +176,10 @@ class FileTransferServiceImpl implements FileTransferService {
       final source = sources[(offset + attempt) % sources.length];
       List<int>? data;
       try {
-        data = await source.fetchChunk(manifest.fileId, index);
+        final request = source.fetchChunk(manifest.fileId, index);
+        data = sourceTimeout == null
+            ? await request
+            : await request.timeout(sourceTimeout);
       } catch (_) {
         continue;
       }
@@ -211,6 +217,8 @@ class FileTransferServiceImpl implements FileTransferService {
     }
     final generator = thumbnails;
     if (generator == null) return const Ok(null);
+    final mismatch = _verifyBytes(manifest, bytes);
+    if (mismatch != null) return Err(mismatch);
     final generated = await generator.generate(
       bytes,
       maxEdge: maxEdge,
@@ -248,6 +256,26 @@ class FileTransferServiceImpl implements FileTransferService {
       return const Err(InvalidManifest('root mismatch'));
     }
     return Ok(bytes);
+  }
+
+  InvalidManifest? _verifyBytes(FileManifest manifest, Uint8List bytes) {
+    if (bytes.length != manifest.size) {
+      return const InvalidManifest('size mismatch');
+    }
+    for (var index = 0; index < manifest.chunkCount; index++) {
+      final offset = index * manifest.chunkSize;
+      final end = (offset + manifest.chunkSize < manifest.size)
+          ? offset + manifest.chunkSize
+          : manifest.size;
+      final hash = sha256.convert(bytes.sublist(offset, end)).toString();
+      if (hash != manifest.leafHashes[index]) {
+        return const InvalidManifest('chunk hash mismatch');
+      }
+    }
+    if (_merkleRoot(manifest.leafHashes) != manifest.fileId) {
+      return const InvalidManifest('root mismatch');
+    }
+    return null;
   }
 
   String? _effectiveGroupId(FileManifest manifest, String? explicit) {

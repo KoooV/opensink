@@ -48,6 +48,7 @@ abstract final class FileLimits {
   static const int maxFileBytes = 100 * 1024 * 1024;
   static const int maxWindow = 32;
   static const int maxSources = 3;
+  static const Duration defaultSourceTimeout = Duration(seconds: 30);
 }
 
 sealed class FileTransferError {
@@ -157,6 +158,7 @@ abstract class FileTransferService {
     int maxSources = FileLimits.maxSources,
     int window = 8,
     String? groupId,
+    Duration? sourceTimeout = FileLimits.defaultSourceTimeout,
   });
 
   Future<Result<void, FileTransferError>> seed(

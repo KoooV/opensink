@@ -24,8 +24,9 @@
 - core_crypto/app: персист E2E-сессий (`E2eSessionStore`, StateVault+SecureKeyStore, scope identity, ленивый restore, fail-closed запись, удаление повреждённых, `established` при восстановлении); core_crypto 211, app 73.
 - Layer-10: `FileTransferService.preview` через `ThumbnailGenerator` (не-изображение/нет генератора → null), `ThumbnailFailed`; 3-peer сценарий чат+50 МиБ с превью, обрывом и докачкой, analyze чисто.
 - Layer-10 poll (готовность): Flutter codec в apps/app, проверка хэшей в preview, production-файлы блокированы до file-key/AAD, timeout источников, in-memory приёмка (OPEN_QUESTIONS, DESIGN §10).
+- Layer-10: production `FlutterThumbnailGenerator`+DI, fail-closed проверка хэшей в `preview`, timeout источников (default 30 с); тесты core_sync 64, app 77.
 ## Дальше
-- Layer-10: `FlutterThumbnailGenerator`+DI, проверка хэшей в `preview`, timeout источников; затем file-key/AAD для production-файлов.
+- Layer-10: file-key/AAD для production-файлов.
 - `core_group/app`: ACK доставки sender key и groupId для уже полученных чанков.
 - `core_sync`: компакция read markers/reactions; замер и настройка порогов ingress-лимита и квот.
 ## Открытые вопросы
