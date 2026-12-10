@@ -22,7 +22,10 @@
 `Transport` (`WebRtcTransport` по группе) и `Relay` (через `RelayTransport` +
 `MemberRelay`) подключены к реальным реализациям. Для `PeerLink`,
 `MediaTopology` и `ScreenCaptureSource` в `apps/app` пока используются fakes
-или заглушки. Остаётся конфигурация STUN/реле/трекеров через настройки и UI.
+или заглушки. `BlobStore` (SQLite `blob_transfers`) и in-app `NotificationService`
+подключены; OS-уведомления остаются платформенной задачей (poll 2026-10-25:
+in-app достаточно для MVP). Остаётся конфигурация STUN/реле/трекеров через
+настройки и UI.
 
 ## Q7 — Обоснование MAX_SKIP и TTL пропущенных ключей
 
@@ -166,8 +169,17 @@ ingest отсекал бы поздние легитимные события; �
 Хранилище выбрано: `GroupSecretStore` поверх `SecureKeyStore` (32 байта,
 hex-токен в инвайте), реестр `GroupInviteProofVerifier` заполняется при
 создании/входе/открытии группы. Остаются политика ротации при удалении
-участника, миграция групп без сохранённого секрета (fail-closed) и UI выдачи
-инвайтов.
+участника, миграция групп без сохранённого секрета (fail-closed). UI выдачи,
+approval-заявок и QR инвайта реализован. Режим approval в ссылку не кодируется:
+источник истины — подписанный `InviteIssued` (poll 2026-10-25).
+
+## Решения poll 2026-11-05 (допущения и открытые вопросы Layer-10)
+
+- Допущение: все `fileId` пересчитаны (domain separation). Подтверждено: сохранённых Layer-10 данных в production нет.
+- Допущение: `seed` сериализуется целиком в очереди записи. Оставляем; поблочная сериализация не вводится.
+- Duplicate-квота при гонке `download` (Low): закрыто как Low, исправление не делаем.
+- Preview bomb: лимит ставится в `FlutterThumbnailGenerator` (размеры из заголовка до декодирования); интерфейс `core_domain` не меняется. Реализация — отдельная задача.
+- Время CI `core_sync`: 50 МиБ-тест и 1000 sim-прогонов выносятся в тег `slow`. Тег — отдельная задача.
 
 ## Принятые допущения
 
@@ -218,3 +230,127 @@ hex-токен в инвайте), реестр `GroupInviteProofVerifier` за�
   origin-only. Nonce отсекает replay в пределах seen-окна.
 - Production-сборка `RelayTransport` — в `apps/app` DI; opt-in управляет только
   пересылкой чужих кадров. `PeerLink` всё ещё не отдельный production-порт (Q2).
+
+## Решения poll 2026-10-25 (Layer-10 / invitations)
+
+- OS-уведомления подключены на Android/Linux/Web с in-app fallback; foreground показывает только in-app, background — OS с in-app fallback (без дубля).
+- Квота `blob_transfers` — общая на устройство (512 МиБ); per-group квота позже.
+- QR используется только для invite-URI; LAN/QR signaling (SIG-OPEN-06) отложен.
+- Режим approval не входит в `InviteLink`; он выводится из подписанного `InviteIssued`,
+  до загрузки истории join остаётся pending.
+- Production `ChatService` не включается на отправку до E2E-доставки sender keys; чтение и уведомления разрешены; кэш/карантин `GroupKeyDistributor` готовы, доставка pending/fail-closed.
+
+## Решения poll 2026-10-25 (sender keys)
+
+- Production E2E-канал для sender keys — отдельный design+feature: X3DH/DoubleRatchet
+  session manager, хранение сессий и реализация `SenderKeyChannel`.
+- X25519 key bundle публикуется в подписанном signaling presence/hello; получатель
+  проверяет Ed25519 binding до X3DH.
+- Старые `verified`-пакеты без подписи не мигрируют: fail-closed карантин и
+  перевыпуск sender key.
+- Несовпадение `Signer` и `localUser` — fail-closed с `lastError`; отдельного flow
+  перепривязки identity нет.
+- Смена Ed25519-ключа подписи/ротация sender keys — после подключения E2E-канала.
+
+## Решения poll 2026-10-25 (foreground-политика)
+
+- `inactive` считается foreground: OS-уведомление не показывается при потере фокуса.
+- В background при недоступном OS остаётся in-app fallback; отложенный показ до resume не вводится.
+- `NotificationHost` при инициализации проигрывает активные in-app уведомления.
+- `ChatNotificationRouter` подключается к production `ChatService`/UI отдельной задачей.
+- Двойной `cancel` в in-app (OS-fallback + политика) остаётся: операция идемпотентна.
+
+## Решения poll 2026-10-25 (уведомления чата)
+
+- Канал по умолчанию — `general`; bridge слушает `general` плюс `channelIds` из `GroupState`.
+- Production `ChatService` включён только для чтения и уведомлений; отправка из UI и composer — после E2E.
+- DND хранится в `chatDndProvider`; UI-переключатель отложен.
+- Read marker при открытии канала ставится на последнее известное сообщение.
+- `ChannelScreen` остаётся read-only до подключения E2E-канала.
+
+## Решения poll 2026-10-25 (готовность Layer-10: превью и файлы)
+
+| Вопрос | Решение |
+|---|---|
+| Production `ThumbnailGenerator` | `FlutterThumbnailGenerator` в `apps/app` на `dart:ui.instantiateImageCodec`; `core_domain`/`core_sync` остаются без Flutter; DI подключает генератор в `fileTransferServiceProvider`. |
+| Проверка `preview` | Перед генерацией сверять переданные байты с `leafHashes` и `fileId` (fail-closed); текущей проверки size/MIME недостаточно. |
+| Шифрование файлов и миниатюр | Production-передача блокируется до реализации `file key` в `ChatPayload` и XChaCha20-Poly1305/AAD по DESIGN §10; in-memory тесты остаются plaintext. |
+| Медленные/зависшие источники | В `download` добавить опциональный timeout на запрос к источнику (default 30 с), затем пробовать следующий источник. |
+| Приёмка Layer-10 | In-memory сценарий 3 пиров достаточен для core-слоя; реальный WebRTC-транспорт и квоты проверяются отдельными E2E/CI. |
+
+## Решения poll 2026-11-05 (Layer-10: открытые вопросы и допущения)
+
+Вердикт: слой **не готов к production**. Приёмочные тесты (`layer10_acceptance_test.dart`, 7 AC) зелёные, но блокеры ниже открыты.
+
+| Пункт | Вердикт | Рекомендация |
+|---|---|---|
+| Вложения: `ChatAttachment` без `leafHashes`, получатель не проверяет чанки | Блокер | Листья в отдельный блоб по `fileId`; в событии только `fileId` и ключи. Два файла по 50 МиБ уже превышают `maxSyncEventBytes` (512 КиБ). |
+| Presence: нет heartbeat (пропадание через 90 с), нет production-шины, эфемерные события не подписаны | Блокер | Refresh с периодом TTL/2; реальная шина вместо `FakeEphemeralChatBus` (`providers.dart:391`); подпись ephemeral-событий. |
+| Merkle: нет domain separation листьев/узлов, `fileId` не связан с `size`/`chunkSize`/`chunkCount`, однолистовой файл 64 Б даёт тот же `fileId`, что двухлистовой (второй прообраз) | Решение до выпуска `fileId` | Префиксы 0x00/0x01; `fileId = H(domain ‖ root ‖ size ‖ chunkSize ‖ chunkCount)`. |
+| `hexDecode(leaf) ?? const []`: нехексовый лист даёт `fileId` пустого файла | Medium | Отвергать нехексовые листья в `_validate`, lowercase `^[0-9a-f]{64}$`. |
+| `preview` декодирует до проверки размера (decompression bomb) | Medium | Читать размеры из заголовка до декодирования, лимит `w*h` и памяти. |
+| `seed()` пишет без `_serialized`; исключение в `_serialized` не перехватывается в `_fetchVerified` | Medium | Обернуть запись `seed` в очередь; `try/catch` с возвратом `false`; таймаут действия в очереди. |
+| Дубликат уже сохранённого чанка учитывается в квоте повторно | Low | Пропускать индексы из `receivedChunks` до учёта квоты. |
+| Квота: `maxGroupStoreBytes` не подключена в DI (`providers.dart:283`) | Решение | Задать значение и передать в DI. |
+| Mentions не проверяются по членству | OK пока | Проверять `memberIds` из `engine.projection(groupId)` в `_validate`. |
+| Rate limit: локальный 120/мин (сбрасывается при `autoDispose`), ingress 240/10 с на автора, не-члены обходят лимит ротацией ключей, rate-check стоит до membership | Решение | Единое значение; membership до rate-check; лимит по автору на ingress. |
+| `close()` presence: `_closed` ставится после `publish`, при исключении подписка не снимается | Low | `try/finally` с отменой подписки. |
+| 50 МиБ-тест (AC4) ~30 с | OK, риск CI | Тег `slow` или явный таймаут. |
+
+Не проверено: `file_chunk_cipher.dart` (nonce, AAD, splicing/truncation) и `chat_codec.dart`. Крипто-ревью смотрело только git diff.
+Допущение: ревью `_validate` на `chunkCount`/`size` подтверждено (`file_transfer_impl.dart`, `expectedCount`); утверждение крипто-ревьюера об обратном отклонено.
+
+## Решения poll 2026-11-05 (core_sync: ingress, range, компакция)
+
+Ревью: `reviewer` + `crypto-review` по диффу. Принято и исправлено:
+- Компакция маркеров: ключ read/reaction включает `groupId`. Функция вызывается только на событиях после ingest (подпись + членство).
+- Порядок pipeline: размер → id → подпись → корень → членство → (pending: rate) → prev → dedup → rate → запись. Окно списывается только у принимаемых событий; дубликат и неверный prev квоту не тратят.
+- `unknown`-членство (pending) учитывается в ingress-окне автора.
+- Солицитованный обход лимита: только события, у которых `groupId` и `hlc` в диапазоне запроса и канал совпадает, не больше `maxSolicitedEventsPerRequest` (1024) на запрос. Подделанный `requestId` даёт обычный лимит.
+
+Открыто (не закрыто в этом poll):
+- ЗАКРЫТО 2026-11-05 (тесты `review_open_items_test`): `_ensureGroup` выполняется до проверки подписи; для чужого `groupId` грузит группу из стора. Нужен вынос envelope/подписи до загрузки группы.
+- ЗАКРЫТО 2026-11-05 (тесты `review_open_items_test`): Поздний `_checkRoot` после `store.write`: при смене корня во время await событие уже записано. Перенести rootCheck внутрь pipeline до записи.
+- Членство проверяется в момент прихода: событие, принятое до удаления члена с меньшим HLC, расходится с reindex после перезапуска. Нужна проверка по полному таймлайну.
+- ЗАКРЫТО 2026-11-05 (тесты `review_open_items_test`): `_rangeRequests` без TTL: молчащий пир держит состояние до `detach`.
+- `pending` без per-author/group квоты: FIFO-вытеснение `_trimPending` может выбить легитимные события.
+- ЗАКРЫТО 2026-11-05 (тесты `review_open_items_test`): Window-ответы (`WindowRequestFrame`) по-прежнему под ingress-лимитом.
+- Квоты 256/512 МиБ — не по замеру; тест квоты проверяет только соотношение констант, отказ покрыт `blob_group_quota_test`.
+- `docs/packages/core_sync.md` не обновлён под новый порядок pipeline.
+
+## Решения poll 2026-11-05 (превью и тег slow)
+
+- Лимит 25 Мпикс в `FlutterThumbnailGenerator` принят без замеров; замер памяти на слабом Android — отдельная задача.
+- CI (`melos run test`) остаётся полным, включая `slow` (~7 мин); отдельная джоба не вводится.
+- `gossip_test` и `anti_entropy_test` быстрые, тегом `slow` не помечаются.
+- Заголовок PNG без пикселей отбрасывается декодером (`ThumbnailGenerationFailed`); дополнительная проверка не вводится.
+- Лимит пикселей проверяется только в Flutter-тестах `apps/app` (dart:ui); `core_domain` не меняется.
+
+## Poll 2026-11-05 (открытые пункты core_sync: reviewer + crypto-review)
+
+Исправлено (тесты `review_open_items_test` AC6–AC8):
+- Range-запрос от сводки пира идёт с бюджетом 0: обход лимита автора только у запросов движка (`requestHistory`, window).
+- Открытых range/window-запросов на сессию не больше 64 (`maxOpenRangeRequests`), вытесняется старейший.
+- Автор принимается только в lowercase-hex (иначе разные ключи лимита и membership).
+- Исправлен комментарий про «монотонные часы»: TTL по `_nowMs` (wall-clock по умолчанию).
+
+Открыто (не закрыто в этом poll):
+- Блокер: membership по HLC, который задаёт автор. Удалённый участник подписывает событие с меньшим HLC до `memberRemoved` и остаётся `member`. Нужен `/design` (цепочка `prevId` или ограничение относительно времени приёма).
+- Блокер: `_onSummary` вызывает `_ensureGroup` для неизвестного `groupId` и добавляет его в `_groupIds`. Пре-существующее; смена семантики требует согласования с `registerGroup` в app.
+- Средний: pin корня во время `store.write` остаётся окном гонки; откат записи невозможен (триггеры запрещают DELETE).
+- Средний: `_trimPending` без квоты на автора и группу (sybil вытесняет легитимные pending).
+- Средний: `eventById` отдаёт запись без повторной проверки подписи.
+- Средний (core_crypto, другой пакет): `hexToBytes` в `hkdf.dart:62` отбрасывает последний символ нечётной строки; подпись `sig+"f"` проходит `verify`. Нужен отдельный фикс и тест на нечётную длину.
+- Низкий: TTL на `DateTime.now()`; откат часов продлевает TTL (память ограничена cap 64). Кандидат: `Stopwatch`.
+- Низкий: `envelopeVerified` доверяет вызывающему; класс экспортирован. Кандидат: приватный токен.
+- Низкий: бюджет списывается до `verifyEnvelope`; мусор съедает бюджет, но не расширяет его.
+- Низкий: `_retryPending` может оставить события в pending при параллельном вызове.
+- Низкий: порванный doc-комментарий в `ingest_pipeline.dart`.
+- Не проверено: квоты 256/512 МиБ и 240/10 с (нужен замер).
+
+## Решения poll 2026-11-05 (ответы владельца: квоты, membership, pending, superseded)
+
+- Квоты 256 МиБ на группу / 512 МиБ на устройство: принять как есть до замера; тест фиксирует только соотношение констант.
+- Membership по HLC (блокер из poll 2026-11-05): закрываем новым `/design`; до его принятия риск открыт.
+- `_trimPending`: вводится квота на автора (как ingress-окно); реализация отдельной задачей.
+- Маркер, который сразу компактится при приёме: возвращается `duplicate` (код: `supersedeChatMarksFor` → `ingest`); покрыто `superseded_compaction_test` AC2.

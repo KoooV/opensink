@@ -1,0 +1,5 @@
+# Тяжёлые тесты: 50 МиБ (AC4) и 1000 sim-прогонов.
+# Быстрый прогон: dart test -x slow. Полный: dart test (melos run test в CI).
+tags:
+  slow:
+    timeout: 15m

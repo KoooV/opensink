@@ -214,6 +214,28 @@ class DriftEventStore implements SyncEventStore {
   Future<EventRecord?> eventById(String id) => getEvent(id);
 
   @override
+  Future<bool> supersede(CompactedMark mark) => _db.supersedeEvent(mark);
+
+  @override
+  Future<bool> isCompacted(String id) => _db.isEventCompacted(id);
+
+  @override
+  Future<List<CompactedMark>> compactedEvents(GroupId groupId) async {
+    final rows = await _db.selectCompactedEvents(groupId.value);
+    return rows.map((row) {
+      final channel = row['channel_id'] as String?;
+      return CompactedMark(
+        id: row['id'] as String,
+        groupId: GroupId(row['group_id'] as String),
+        channelId: channel == null ? null : ChannelId(channel),
+        author: row['author'] as String,
+        physicalMs: int.parse(row['physical_ms']!.toString()),
+        counter: int.parse(row['counter']!.toString()),
+      );
+    }).toList();
+  }
+
+  @override
   Future<List<EventRecord>> groupEvents(
     GroupId groupId, {
     int? limit,

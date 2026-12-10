@@ -56,6 +56,7 @@ Future<GroupMetadata> signedMetadata(
 class MemorySyncEventStore implements SyncEventStore {
   final Map<String, EventRecord> _records = {};
   final Map<String, EventRecord> _pending = {};
+  final Map<String, CompactedMark> _compacted = {};
 
   int get length => _records.length;
 
@@ -65,10 +66,25 @@ class MemorySyncEventStore implements SyncEventStore {
   }
 
   @override
+  Future<bool> supersede(CompactedMark mark) async {
+    if (!_records.containsKey(mark.id)) return false;
+    _compacted[mark.id] = mark;
+    _records.remove(mark.id);
+    return true;
+  }
+
+  @override
+  Future<bool> isCompacted(String id) async => _compacted.containsKey(id);
+
+  @override
+  Future<List<CompactedMark>> compactedEvents(GroupId groupId) async =>
+      _compacted.values.where((m) => m.groupId == groupId).toList();
+
+  @override
   Future<Result<InsertOutcome, EventStoreWriteError>> write(
     EventRecord record,
   ) async {
-    if (_records.containsKey(record.id)) {
+    if (_records.containsKey(record.id) || _compacted.containsKey(record.id)) {
       return const Ok(InsertOutcome(inserted: false, duplicate: true));
     }
     _records[record.id] = record;

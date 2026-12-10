@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:collection/collection.dart';
 import 'package:core_domain/core_domain.dart';
+import 'package:core_protocol/core_protocol.dart' as proto;
 import 'package:crypto/crypto.dart';
 
 import 'bytes.dart';
@@ -16,6 +17,9 @@ import 'ingest_pipeline.dart';
 import 'link.dart';
 import 'projection.dart';
 import 'sync_event.dart';
+
+/// Квота pending-событий одного автора до появления его membership.
+const int defaultMaxPendingPerAuthor = 64;
 
 /// Реализация SyncEngine: HLC, приём, anti-entropy, gossip и приоритетная
 /// загрузка каналов.
@@ -31,8 +35,11 @@ class SyncEngineImpl implements SyncEngine {
     this.maxGossipHops = 4,
     this.maxSeenEvents = 20000,
     this.maxPendingEvents = 2048,
+    this.maxPendingPerAuthor = defaultMaxPendingPerAuthor,
     this.maxUnpinnedGroupEvents = 512,
     this.maxOutboundQueue = 2048,
+    this.maxEventsPerAuthorPerWindow = 240,
+    this.authorRateWindow = const Duration(seconds: 10),
     Duration? antiEntropyInterval,
   }) : _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch),
        _clock = clock ?? HlcClock(nowMs: nowMs) {
@@ -42,6 +49,8 @@ class SyncEngineImpl implements SyncEngine {
       membershipCheck: _membershipStatus,
       rootCheck: _checkRoot,
       nowMs: _nowMs,
+      maxEventsPerAuthorPerWindow: maxEventsPerAuthorPerWindow,
+      authorRateWindow: authorRateWindow,
     );
     if (antiEntropyInterval != null) {
       _antiEntropyTimer = Timer.periodic(
@@ -59,8 +68,13 @@ class SyncEngineImpl implements SyncEngine {
   final int maxGossipHops;
   final int maxSeenEvents;
   final int maxPendingEvents;
+
+  /// Максимум pending-событий одного автора (по всем группам).
+  final int maxPendingPerAuthor;
   final int maxUnpinnedGroupEvents;
   final int maxOutboundQueue;
+  final int maxEventsPerAuthorPerWindow;
+  final Duration authorRateWindow;
 
   final int Function() _nowMs;
   final HlcClock _clock;
@@ -71,6 +85,10 @@ class SyncEngineImpl implements SyncEngine {
 
   final Map<GroupId, SplayTreeSet<SyncEvent>> _events = {};
   final Map<GroupId, Map<String, SyncEvent>> _lastAuthorEvent = {};
+  // id событий, на которые ссылается `cutEventId` принятых удалений. Приход
+  // такого события меняет членство, остальные события индекс не пересобирают.
+  final Map<GroupId, Set<String>> _cutRefs = {};
+  int _reindexCount = 0;
   final Set<GroupId> _groupIds = {};
   final Map<GroupId, EventId> _trustedRoots = {};
   final Set<GroupId> _loadedGroups = {};
@@ -89,6 +107,13 @@ class SyncEngineImpl implements SyncEngine {
   Stream<void> get changes => _changes.stream;
 
   Hlc get lastHlc => _clock.last;
+
+  /// Число полных пересборок индекса (для проверок перфа и тестов).
+  int get reindexCount => _reindexCount;
+
+  /// Последнее известное событие автора в группе (для отсечения удаления).
+  EventId? lastEventOf(GroupId groupId, UserId userId) =>
+      _lastAuthorEvent[groupId]?[userId.value]?.id;
 
   bool get isIdle => _links.values.every((session) => session.isIdle);
 
@@ -153,15 +178,7 @@ class SyncEngineImpl implements SyncEngine {
     for (final groupId in _groupIds.toList()) {
       await _ensureGroup(groupId);
       for (final channelId in _channelsOf(groupId)) {
-        session.enqueue(
-          WindowRequestFrame(
-            requestId: session.nextRequestId(),
-            groupId: groupId,
-            channelId: channelId,
-            limit: priorityWindow,
-          ),
-          high: true,
-        );
+        _requestWindow(session, groupId, channelId, priorityWindow);
       }
       session.enqueue(
         SummaryFrame(groupId: groupId, ranges: _buildSummary(groupId)),
@@ -196,16 +213,37 @@ class SyncEngineImpl implements SyncEngine {
     await _ensureGroup(groupId);
     final n = limit ?? priorityWindow;
     for (final session in _links.values.toList()) {
-      session.enqueue(
-        WindowRequestFrame(
-          requestId: session.nextRequestId(),
-          groupId: groupId,
-          channelId: channelId,
-          limit: n,
-        ),
-        high: true,
-      );
+      _requestWindow(session, groupId, channelId, n);
     }
+  }
+
+  /// Отправляет window-запрос и регистрирует его солицитованное состояние:
+  /// ответ на него принимается мимо ingress-лимита не больше [limit] событий.
+  void _requestWindow(
+    _LinkSession session,
+    GroupId groupId,
+    ChannelId channelId,
+    int limit,
+  ) {
+    final requestId = session.nextRequestId();
+    session.registerRangeRequest(
+      requestId,
+      'window:$groupId:$channelId',
+      groupId,
+      0,
+      maxSyncHlcPhysical,
+      channelId: channelId,
+      budget: math.min(math.max(0, limit), maxSolicitedEventsPerRequest),
+    );
+    session.enqueue(
+      WindowRequestFrame(
+        requestId: requestId,
+        groupId: groupId,
+        channelId: channelId,
+        limit: limit,
+      ),
+      high: true,
+    );
   }
 
   /// Явный запрос истории группы (UI: прокрутка вверх / открытие канала).
@@ -313,14 +351,26 @@ class SyncEngineImpl implements SyncEngine {
     );
   }
 
+  /// Удаление несёт отсечение: последнее известное событие удаляемого автора
+  /// (см. DESIGN §Membership cut). Без известных событий отсечения нет.
   Future<Result<SyncEvent, SyncError>> removeMember(
     GroupId groupId,
     UserId userId,
   ) {
+    final cut = lastEventOf(groupId, userId);
     return createEvent(
       groupId: groupId,
       kind: SyncEventKind.memberRemoved,
       targetId: userId.value,
+      payload: proto.GroupEvent(
+        id: '',
+        groupId: groupId.value,
+        authorId: localAuthor.value,
+        timestamp: _nowMs(),
+        eventType: SyncEventKind.memberRemoved.code,
+        userId: userId.value,
+        cutEventId: cut?.value ?? '',
+      ).toBytes(),
     );
   }
 
@@ -460,6 +510,7 @@ class SyncEngineImpl implements SyncEngine {
   Future<Result<IngestResult, SyncError>> _ingest(
     SyncEvent event, {
     String? sourcePeer,
+    bool enforceRate = true,
   }) async {
     if (_closed) {
       return const Err(StorageWriteFailure('engine is closed'));
@@ -472,6 +523,11 @@ class SyncEngineImpl implements SyncEngine {
       return const Ok(IngestResult(IngestOutcome.pending));
     }
 
+    // Конверт и подпись проверяются до загрузки группы: чужой или подделанный
+    // groupId не должен заставлять читать стор.
+    final envelope = await _pipeline.verifyEnvelope(event);
+    if (envelope.isErr) return Err(envelope.unwrapErr());
+
     await _ensureGroup(event.groupId);
     final known =
         _events[event.groupId]?.any((known) => known.id.value == id) ?? false;
@@ -482,18 +538,20 @@ class SyncEngineImpl implements SyncEngine {
         UnpinnedGroupQuarantine(event.groupId.value, maxUnpinnedGroupEvents),
       );
     }
-    final result = await _pipeline.ingest(event);
+    // Корень проверяется конвейером непосредственно перед записью.
+    final result = await _pipeline.ingest(
+      event,
+      enforceRate: enforceRate,
+      envelopeVerified: true,
+    );
     if (result.isErr) return result;
-
-    final lateRootError = _checkRoot(event);
-    if (lateRootError != null) return Err(lateRootError);
 
     final outcome = result.unwrap().outcome;
     switch (outcome) {
       case IngestOutcome.inserted:
         _seen[id] = true;
         _trimSeen();
-        _addToIndex(event);
+        _indexAccepted(event);
         _clock.observe(event.hlc);
         _changes.add(null);
         await _retryPending(event.groupId);
@@ -503,6 +561,14 @@ class SyncEngineImpl implements SyncEngine {
         _addToIndex(event);
         _clock.observe(event.hlc);
       case IngestOutcome.pending:
+        if (_pendingCountFor(event.authorId.value) >= maxPendingPerAuthor) {
+          return Err(
+            PendingAuthorQuotaExceeded(
+              event.authorId.value,
+              maxPendingPerAuthor,
+            ),
+          );
+        }
         await _persistPending(event);
         _pending[id] = event;
         await _trimPending();
@@ -530,7 +596,7 @@ class SyncEngineImpl implements SyncEngine {
             continue;
           }
           if (status != MembershipStatus.member) continue;
-          final result = await _pipeline.ingest(event);
+          final result = await _pipeline.ingest(event, enforceRate: false);
           if (result.isErr) continue;
           switch (result.unwrap().outcome) {
             case IngestOutcome.inserted:
@@ -538,7 +604,7 @@ class SyncEngineImpl implements SyncEngine {
               await _deletePending(event.id.value);
               _seen[event.id.value] = true;
               _trimSeen();
-              _addToIndex(event);
+              _indexAccepted(event);
               _clock.observe(event.hlc);
               _changes.add(null);
               accepted.add(event);
@@ -603,28 +669,48 @@ class SyncEngineImpl implements SyncEngine {
   /// закреплённого корня. События, чьё членство выводится только из чужого
   /// корня, в набор не попадают.
   void _reindexGroup(GroupId groupId, Iterable<SyncEvent> source) {
+    _reindexCount++;
     final trusted = _trustedRoots[groupId];
-    if (trusted == null) return;
     final sorted = source.toList()..sort(_compare);
     final set = SplayTreeSet<SyncEvent>(_compare);
     for (final event in sorted) {
       if (event.kind == SyncEventKind.groupCreated) {
-        if (event.id.value != trusted.value) continue;
+        if (trusted != null && event.id.value != trusted.value) continue;
       } else if (_membershipEvaluator.evaluate(event, set) !=
           MembershipStatus.member) {
         continue;
       }
       set.add(event);
     }
+    // Отсечение смотрит на удаления, которые могут идти позже события в порядке
+    // (HLC, id): повторяем проверку по полному набору до неподвижной точки.
+    if (set.any((event) => removalCutOf(event) != null)) {
+      var dropped = true;
+      while (dropped) {
+        dropped = false;
+        for (final event in set.toList()) {
+          if (event.kind == SyncEventKind.groupCreated) continue;
+          if (_membershipEvaluator.evaluate(event, set) !=
+              MembershipStatus.member) {
+            set.remove(event);
+            dropped = true;
+          }
+        }
+      }
+    }
     _events[groupId] = set;
     final byAuthor = <String, SyncEvent>{};
+    final cutRefs = <String>{};
     for (final event in set) {
       final previous = byAuthor[event.authorId.value];
       if (previous == null || previous.compareTo(event) < 0) {
         byAuthor[event.authorId.value] = event;
       }
+      final cut = removalCutOf(event);
+      if (cut != null) cutRefs.add(cut);
     }
     _lastAuthorEvent[groupId] = byAuthor;
+    _cutRefs[groupId] = cutRefs;
   }
 
   /// Удаляет pending, достижимые только через отброшенный чужой корень.
@@ -687,18 +773,31 @@ class SyncEngineImpl implements SyncEngine {
       if (_checkRoot(event) != null) continue;
       _pending[record.id] = event;
     }
-    final trusted = _trustedRoots[groupId];
-    if (trusted != null) {
-      _reindexGroup(groupId, loaded);
+    // Индекс пересобирается по полному таймлайну, как и после приёма
+    // membership-события, чтобы состояние не зависело от порядка прихода.
+    _reindexGroup(groupId, loaded);
+    if (_trustedRoots[groupId] != null) {
       await _prunePending(groupId, loaded);
-    } else {
-      for (final event in loaded) {
-        _addToIndex(event);
-      }
     }
     _loadedGroups.add(groupId);
     _groupIds.add(groupId);
     await _retryPending(groupId);
+  }
+
+  /// Добавляет принятое событие в индекс. Membership-событие меняет права
+  /// уже известных событий, поэтому индекс группы пересобирается целиком.
+  void _indexAccepted(SyncEvent event) {
+    _addToIndex(event);
+    // Событие может оказаться cut-ом для уже принятых событий удалённого
+    // автора: тогда индекс пересобирается (чистая функция набора). Остальные
+    // события на членство не влияют и пересборки не требуют.
+    final isCut = _cutRefs[event.groupId]?.contains(event.id.value) ?? false;
+    if (isMembershipKind(event.kind) || isCut) {
+      _reindexGroup(
+        event.groupId,
+        _events[event.groupId] ?? const <SyncEvent>[],
+      );
+    }
   }
 
   void _addToIndex(SyncEvent event) {
@@ -713,6 +812,10 @@ class SyncEngineImpl implements SyncEngine {
       () => SplayTreeSet<SyncEvent>(_compare),
     );
     if (!set.add(event)) return;
+    final cut = removalCutOf(event);
+    if (cut != null) {
+      _cutRefs.putIfAbsent(event.groupId, () => <String>{}).add(cut);
+    }
     final byAuthor = _lastAuthorEvent.putIfAbsent(
       event.groupId,
       () => <String, SyncEvent>{},
@@ -808,12 +911,15 @@ class SyncEngineImpl implements SyncEngine {
     final digest = newestMismatch;
     final key = '${frame.groupId.value}:${digest.fromHlc}:${digest.toHlc}';
     final requestId = session.nextRequestId();
+    // Сводку присылает пир, поэтому обход лимита автора не даём: ответ
+    // проходит под обычным ingress-лимитом.
     session.registerRangeRequest(
       requestId,
       key,
       frame.groupId,
       digest.fromHlc,
       digest.toHlc,
+      budget: 0,
     );
     session.enqueue(
       RangeRequestFrame(
@@ -891,9 +997,22 @@ class SyncEngineImpl implements SyncEngine {
   }
 
   Future<void> _onEvents(_LinkSession session, EventsFrame frame) async {
+    // Ответ на наш range-запрос: объём ограничен кадром и курсором, поэтому
+    // ingress-лимит автора не применяется. Иначе курсор уйдёт дальше и
+    // отброшенные события не будут запрошены повторно.
+    final state = session.rangeRequest(frame.requestId);
     final inserted = <SyncEvent>[];
     for (final event in frame.events) {
-      final result = await _ingest(event, sourcePeer: session.peerId);
+      // Обход лимита только для событий нашего запроса в его диапазоне и в
+      // пределах бюджета; подделка requestId не даёт безлимитного потока.
+      final bypass =
+          state != null && state.remainingSolicited > 0 && state.covers(event);
+      if (bypass) state.remainingSolicited--;
+      final result = await _ingest(
+        event,
+        sourcePeer: session.peerId,
+        enforceRate: !bypass,
+      );
       if (result.isOk && result.unwrap().isInserted) {
         inserted.add(event);
       }
@@ -902,7 +1021,6 @@ class SyncEngineImpl implements SyncEngine {
       await _broadcastGossip(inserted, excludePeer: session.peerId, hops: 1);
     }
 
-    final state = session.rangeRequest(frame.requestId);
     if (!frame.more || state == null) {
       session.completeRangeRequest(frame.requestId);
       return;
@@ -912,6 +1030,7 @@ class SyncEngineImpl implements SyncEngine {
       return;
     }
 
+    state.lastActivityMs = _nowMs();
     session.enqueue(
       RangeRequestFrame(
         requestId: frame.requestId,
@@ -984,11 +1103,35 @@ class SyncEngineImpl implements SyncEngine {
     }
   }
 
+  int _pendingCountFor(String authorId) {
+    var count = 0;
+    for (final event in _pending.values) {
+      if (event.authorId.value == authorId) count++;
+    }
+    return count;
+  }
+
+  /// Вытесняет самое старое pending автора с наибольшей очередью, чтобы
+  /// флуд одного автора не выбивал единичные легитимные события.
   Future<void> _trimPending() async {
     while (_pending.length > maxPendingEvents) {
-      final id = _pending.keys.first;
-      _pending.remove(id);
-      await _deletePending(id);
+      final counts = <String, int>{};
+      for (final event in _pending.values) {
+        counts[event.authorId.value] = (counts[event.authorId.value] ?? 0) + 1;
+      }
+      String? victimAuthor;
+      var best = 0;
+      counts.forEach((author, count) {
+        if (count > best) {
+          best = count;
+          victimAuthor = author;
+        }
+      });
+      final victim = _pending.values.firstWhere(
+        (event) => event.authorId.value == victimAuthor,
+      );
+      _pending.remove(victim.id.value);
+      await _deletePending(victim.id.value);
     }
   }
 
@@ -1019,20 +1162,50 @@ class SyncEngineImpl implements SyncEngine {
 int _compare(SyncEvent a, SyncEvent b) => a.compareTo(b);
 
 class _RangeRequestState {
-  const _RangeRequestState({
+  _RangeRequestState({
     required this.key,
     required this.groupId,
     required this.fromHlc,
     required this.toHlc,
+    required int budget,
+    required this.lastActivityMs,
     this.channelId,
-  });
+  }) : remainingSolicited = budget;
+
+  /// Время последней активности (запрос или принятая страница) по часам
+  /// движка `_nowMs` (по умолчанию wall-clock; откат часов продлевает TTL,
+  /// см. OPEN_QUESTIONS). Размер карты ограничен [maxOpenRangeRequests].
+  int lastActivityMs;
 
   final String key;
   final GroupId groupId;
   final int fromHlc;
   final int toHlc;
   final ChannelId? channelId;
+
+  /// Сколько событий этого запроса ещё можно принять мимо ingress-лимита.
+  int remainingSolicited;
+
+  /// Событие относится к запрошенному диапазону группы и канала.
+  bool covers(SyncEvent event) {
+    if (event.groupId != groupId) return false;
+    final ms = event.hlc.physicalMs;
+    if (ms < fromHlc || ms > toHlc) return false;
+    final channel = channelId;
+    return channel == null || event.channelId == channel;
+  }
 }
+
+/// Верхняя граница событий, которые солицитованный range-ответ может
+/// принять мимо ingress-лимита автора. Дальше действует обычный лимит.
+const int maxSolicitedEventsPerRequest = 1024;
+
+/// Срок жизни незавершённого range/window-запроса без активности.
+const Duration maxRangeRequestAge = Duration(seconds: 60);
+
+/// Верхняя граница открытых range/window-запросов на сессию. Самый старый
+/// вытесняется; его ответ пойдёт под обычным ingress-лимитом.
+const int maxOpenRangeRequests = 64;
 
 class _Outbound {
   _Outbound(this.frame);
@@ -1153,18 +1326,35 @@ class _LinkSession {
     int fromHlc,
     int toHlc, {
     ChannelId? channelId,
+    int budget = maxSolicitedEventsPerRequest,
   }) {
+    _sweepRangeRequests();
+    while (_rangeRequests.length >= maxOpenRangeRequests) {
+      _rangeRequests.remove(_rangeRequests.keys.first);
+    }
     _rangeRequests[requestId] = _RangeRequestState(
       key: key,
       groupId: groupId,
       fromHlc: fromHlc,
       toHlc: toHlc,
+      budget: budget,
+      lastActivityMs: engine._nowMs(),
       channelId: channelId,
     );
   }
 
-  _RangeRequestState? rangeRequest(String requestId) =>
-      _rangeRequests[requestId];
+  _RangeRequestState? rangeRequest(String requestId) {
+    _sweepRangeRequests();
+    return _rangeRequests[requestId];
+  }
+
+  void _sweepRangeRequests() {
+    final now = engine._nowMs();
+    _rangeRequests.removeWhere(
+      (_, state) =>
+          now - state.lastActivityMs > maxRangeRequestAge.inMilliseconds,
+    );
+  }
 
   void completeRangeRequest(String requestId) {
     _rangeRequests.remove(requestId);

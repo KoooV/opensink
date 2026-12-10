@@ -45,7 +45,7 @@ void runPortableStorageSuite(
     });
 
     test('schema creates all storage tables', () async {
-      expect(db.schemaVersion, 7);
+      expect(db.schemaVersion, 10);
       expect(await db.selectAllGroups(), isEmpty);
       expect(await db.selectMembersForGroup('group'), isEmpty);
       expect(await db.selectChannelsForGroup('group'), isEmpty);
@@ -406,7 +406,7 @@ void runPortableStorageSuite(
       });
     });
 
-    test('v3 to v7 preserves events and installs append-only triggers', () async {
+    test('v3 to v9 preserves events and installs append-only triggers', () async {
       for (final statement in schemaV3Snapshot) {
         await executor.runCustom(statement);
       }
@@ -444,7 +444,7 @@ void runPortableStorageSuite(
           'SELECT version FROM schema_info WHERE id = 1',
           const [],
         );
-        expect(version.single['version'], 7);
+        expect(version.single['version'], 10);
         final columns = await executor.runSelect(
           'PRAGMA table_info(events)',
           const [],

@@ -261,10 +261,12 @@ class AppDatabase implements QueryExecutorUser {
     return await _open(() async {
       // runInsert возвращает lastInsertRowId, который может остаться прежним
       // после INSERT OR IGNORE. runUpdate возвращает число изменённых строк.
+      // Compacted id не воскрешается: проверка реестра в том же запросе.
       return await _executor.runUpdate(
         'INSERT OR IGNORE INTO events '
         '(id, group_id, author, hlc, bytes, signature, channel_id) '
-        'VALUES (?, ?, ?, ?, ?, ?, ?)',
+        'SELECT ?, ?, ?, ?, ?, ?, ? '
+        'WHERE NOT EXISTS (SELECT 1 FROM compacted_events WHERE id = ?)',
         [
           id,
           groupId,
@@ -273,7 +275,69 @@ class AppDatabase implements QueryExecutorUser {
           Uint8List.fromList(bytes),
           signature,
           channelId,
+          id,
         ],
+      );
+    });
+  }
+
+  /// Атомарно: запись в реестр компакции, затем DELETE superseded-события.
+  /// Возвращает `false`, если события с таким id нет.
+  Future<bool> supersedeEvent(CompactedMark mark) async {
+    return await _open(() async {
+      final tx = _executor.beginTransaction();
+      try {
+        await tx.ensureOpen(this);
+        final present = await tx.runSelect(
+          'SELECT 1 FROM events WHERE id = ?',
+          [mark.id],
+        );
+        if (present.isEmpty) {
+          await tx.rollback();
+          return false;
+        }
+        await tx.runInsert(
+          'INSERT OR IGNORE INTO compacted_events '
+          '(id, group_id, channel_id, author, physical_ms, counter) '
+          'VALUES (?, ?, ?, ?, ?, ?)',
+          [
+            mark.id,
+            mark.groupId.value,
+            mark.channelId?.value,
+            mark.author,
+            mark.physicalMs,
+            mark.counter,
+          ],
+        );
+        await tx.runDelete('DELETE FROM events WHERE id = ?', [mark.id]);
+        await tx.send();
+        return true;
+      } catch (_) {
+        await tx.rollback();
+        rethrow;
+      }
+    });
+  }
+
+  Future<bool> isEventCompacted(String id) async {
+    return await _open(() async {
+      final rows = await _executor.runSelect(
+        'SELECT 1 FROM compacted_events WHERE id = ?',
+        [id],
+      );
+      return rows.isNotEmpty;
+    });
+  }
+
+  Future<List<Map<String, Object?>>> selectCompactedEvents(
+    String groupId,
+  ) async {
+    return await _open(() async {
+      return await _executor.runSelect(
+        'SELECT id, group_id, channel_id, author, physical_ms, counter '
+        'FROM compacted_events WHERE group_id = ? '
+        'ORDER BY physical_ms, counter, id',
+        [groupId],
       );
     });
   }
@@ -881,6 +945,85 @@ class AppDatabase implements QueryExecutorUser {
         'SELECT id, group_id, channel_id, message_id, filename, mime_type, size, created_at, expires_at '
         'FROM blobs_meta WHERE expires_at IS NOT NULL AND expires_at < ?',
         [beforeTimestamp],
+      );
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Blob transfers (persistent chunk store)
+  // -------------------------------------------------------------------------
+
+  Future<void> writeBlobChunk({
+    required String fileId,
+    required int chunkIndex,
+    required List<int> bytes,
+    required int receivedAt,
+    String groupId = '',
+  }) async {
+    await _open(() async {
+      await _executor.runInsert(
+        'INSERT OR REPLACE INTO blob_transfers '
+        '(file_id, chunk_index, bytes, received_at, group_id) '
+        'VALUES (?, ?, ?, ?, ?)',
+        [fileId, chunkIndex, Uint8List.fromList(bytes), receivedAt, groupId],
+      );
+    });
+  }
+
+  Future<Uint8List?> readBlobChunk(String fileId, int chunkIndex) async {
+    return await _open(() async {
+      final rows = await _executor.runSelect(
+        'SELECT bytes FROM blob_transfers WHERE file_id = ? AND chunk_index = ?',
+        [fileId, chunkIndex],
+      );
+      if (rows.isEmpty) return null;
+      final raw = rows.first['bytes'];
+      if (raw is Uint8List) return raw;
+      if (raw is List<int>) return Uint8List.fromList(raw);
+      return null;
+    });
+  }
+
+  Future<Set<int>> receivedBlobChunks(String fileId) async {
+    return await _open(() async {
+      final rows = await _executor.runSelect(
+        'SELECT chunk_index FROM blob_transfers WHERE file_id = ?',
+        [fileId],
+      );
+      return {
+        for (final row in rows) int.parse(row['chunk_index']!.toString()),
+      };
+    });
+  }
+
+  Future<int> blobTotalBytes() async {
+    return await _open(() async {
+      final rows = await _executor.runSelect(
+        'SELECT COALESCE(SUM(LENGTH(bytes)), 0) AS total FROM blob_transfers',
+        const [],
+      );
+      if (rows.isEmpty) return 0;
+      return int.parse(rows.first['total']!.toString());
+    });
+  }
+
+  Future<int> blobTotalBytesForGroup(String groupId) async {
+    return await _open(() async {
+      final rows = await _executor.runSelect(
+        'SELECT COALESCE(SUM(LENGTH(bytes)), 0) AS total '
+        'FROM blob_transfers WHERE group_id = ?',
+        [groupId],
+      );
+      if (rows.isEmpty) return 0;
+      return int.parse(rows.first['total']!.toString());
+    });
+  }
+
+  Future<void> clearBlob(String fileId) async {
+    await _open(() async {
+      await _executor.runDelete(
+        'DELETE FROM blob_transfers WHERE file_id = ?',
+        [fileId],
       );
     });
   }

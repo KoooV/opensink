@@ -24,5 +24,6 @@ void main() {
       }
     },
     timeout: const Timeout(Duration(minutes: 15)),
+    tags: 'slow',
   );
 }

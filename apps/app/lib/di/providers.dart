@@ -12,7 +12,7 @@ import 'package:core_relay/core_relay.dart';
 import 'package:core_signaling/core_signaling.dart';
 import 'package:core_storage/core_storage.dart';
 import 'package:core_sync/core_sync.dart';
-import 'package:cryptography/cryptography.dart' show SecretKeyData;
+import 'package:cryptography/cryptography.dart' show SecretKey, SecretKeyData;
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -20,6 +20,18 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../group/group_invite_proof_verifier.dart';
 import '../group/group_invite_service.dart';
 import '../group/group_secret_store.dart';
+import '../group/sender_key_package_store.dart';
+import '../group/sender_key_verifier.dart';
+import '../e2e/e2e_datagram_transport.dart';
+import '../e2e/e2e_sender_key_channel.dart';
+import '../e2e/secure_e2e_session_store.dart';
+import '../media/flutter_thumbnail_generator.dart';
+import '../notifications/chat_notification_bridge.dart';
+import '../notifications/foreground_notification_service.dart';
+import '../notifications/foreground_state.dart';
+import '../notifications/in_app_notification_service.dart';
+import '../notifications/os_notification_service.dart';
+import 'notification_backend_platform.dart';
 import 'secure_key_store_platform.dart';
 import 'sync_links.dart';
 import 'storage_backend_platform.dart';
@@ -75,6 +87,7 @@ final signalingChannelProvider = FutureProvider.autoDispose
       final security = await ref.watch(
         signalingSecurityProvider(groupId).future,
       );
+      final sessions = await ref.watch(e2eSessionManagerProvider.future);
       final relayEnabled = ref.watch(relayOptInProvider);
       final capabilities = NodeCapabilities(
         platform: _signalingPlatform(),
@@ -82,6 +95,7 @@ final signalingChannelProvider = FutureProvider.autoDispose
         capacityBytesPerSecond: relayEnabled
             ? ref.watch(relayConfigProvider).perSourceBytesPerSecond * 4
             : 0,
+        e2eBundle: sessions.publicBundle,
       );
       final pool = SignalingChannelPool(
         channels: <RichSignalingChannel>[
@@ -253,6 +267,134 @@ final eventStoreProvider = FutureProvider<SyncEventStore>((ref) async {
   return store;
 });
 
+/// Персистентные чанки файловых передач в общей SQLite-базе.
+final blobStoreProvider = FutureProvider<BlobStore>((ref) async {
+  final db = await ref.watch(appDatabaseProvider.future);
+  return DriftBlobStore(db);
+});
+
+/// Ограничение локального хранилища блобов (общее для устройства).
+const int blobStoreQuotaBytes = defaultBlobStoreQuotaBytes;
+
+final fileTransferServiceProvider = FutureProvider<FileTransferService>((
+  ref,
+) async {
+  final store = await ref.watch(blobStoreProvider.future);
+  final service = FileTransferServiceImpl(
+    store: store,
+    maxStoreBytes: blobStoreQuotaBytes,
+    maxGroupStoreBytes: defaultBlobGroupQuotaBytes,
+    thumbnails: const FlutterThumbnailGenerator(),
+  );
+  ref.onDispose(() => unawaited(service.close()));
+  return service;
+});
+
+final inAppNotificationServiceProvider = Provider<InAppNotificationService>((
+  ref,
+) {
+  final service = InAppNotificationService();
+  ref.onDispose(() => unawaited(service.close()));
+  return service;
+});
+
+/// Платформенный канал OS-уведомлений.
+final systemNotificationBackendProvider = Provider<SystemNotificationBackend>((
+  ref,
+) {
+  return createPlatformNotificationBackend();
+});
+
+/// Текущая видимость приложения из lifecycle.
+final foregroundStateProvider = Provider<ForegroundState>((ref) {
+  final state = LifecycleForegroundState();
+  ref.onDispose(state.dispose);
+  return state;
+});
+
+/// OS-уведомления с in-app fallback.
+final osNotificationServiceProvider = Provider<NotificationService>((ref) {
+  return OsNotificationService(
+    system: ref.watch(systemNotificationBackendProvider),
+    fallback: ref.watch(inAppNotificationServiceProvider),
+  );
+});
+
+/// Политика OS/in-app: foreground только in-app, background — OS с fallback.
+final notificationServiceProvider = Provider<NotificationService>((ref) {
+  return ForegroundNotificationService(
+    foreground: ref.watch(foregroundStateProvider),
+    system: ref.watch(osNotificationServiceProvider),
+    inApp: ref.watch(inAppNotificationServiceProvider),
+  );
+});
+
+final notificationRouterProvider = Provider<ChatNotificationRouter>((ref) {
+  return ChatNotificationRouter(
+    notifications: ref.watch(notificationServiceProvider),
+  );
+});
+
+/// Канал по умолчанию до появления управления каналами в UI.
+const ChannelId defaultChatChannel = ChannelId('general');
+
+/// Локальный режим «не беспокоить» для уведомлений чата.
+final chatDndProvider = StateProvider<bool>((ref) => false);
+
+/// Production-сервис чата поверх общего `SyncEngine`.
+final chatServiceProvider = FutureProvider.autoDispose
+    .family<ChatService, GroupId>((ref, groupId) async {
+      final engine = await ref.watch(syncEngineProvider.future);
+      final identity = await ref.watch(localIdentityProvider.future);
+      final service = ChatServiceImpl(
+        engine: engine,
+        localUser: identity.userId,
+        bus: ref.watch(ephemeralChatBusProvider),
+      );
+      ref.onDispose(() => unawaited(service.close()));
+      return service;
+    });
+
+/// Уведомления чата для группы: каналы из состояния плюс `general`.
+final chatNotificationBridgeProvider = FutureProvider.autoDispose
+    .family<ChatNotificationBridge, GroupId>((ref, groupId) async {
+      final chat = await ref.watch(chatServiceProvider(groupId).future);
+      final identity = await ref.watch(localIdentityProvider.future);
+      final group = await ref.watch(groupStateProvider(groupId).future);
+      final bridge = ChatNotificationBridge(
+        chat: chat,
+        router: ref.watch(notificationRouterProvider),
+        groupId: groupId,
+        currentUser: identity.userId,
+        channels: <ChannelId>{defaultChatChannel, ...group.state.channelIds},
+        isDnd: () => ref.read(chatDndProvider),
+      );
+      await bridge.start();
+      ref.onDispose(() => unawaited(bridge.close()));
+      return bridge;
+    });
+
+/// Уведомления активной группы; `null`, если группа не выбрана.
+final activeChatNotificationsProvider =
+    FutureProvider.autoDispose<ChatNotificationBridge?>((ref) async {
+      final groupId = await ref.watch(activeGroupIdProvider.future);
+      if (groupId == null) return null;
+      return ref.watch(chatNotificationBridgeProvider(groupId).future);
+    });
+
+/// Живой снимок канала.
+final chatViewProvider = StreamProvider.autoDispose
+    .family<ChatView, (GroupId, ChannelId)>((ref, key) async* {
+      final chat = await ref.watch(chatServiceProvider(key.$1).future);
+      yield* chat.watch(key.$1, key.$2);
+    });
+
+final ephemeralChatBusProvider = Provider<EphemeralChatBus>((ref) {
+  final bus = FakeEphemeralChatBus();
+  ref.onDispose(() => unawaited(bus.close()));
+  return bus;
+});
+
 final secureKeyStoreProvider = Provider<SecureKeyStore>((ref) {
   return createPlatformSecureKeyStore();
 });
@@ -270,10 +412,17 @@ final groupInviteProofVerifierRegistryProvider =
 
 /// Локальная идентичность: Ed25519 seed в SecureKeyStore, подписчик в памяти.
 class LocalIdentity {
-  const LocalIdentity({required this.userId, required this.signer});
+  const LocalIdentity({
+    required this.userId,
+    required this.signer,
+    this.privateSeed,
+  });
 
   final UserId userId;
   final Signer signer;
+
+  /// Ed25519 seed, если identity уже загружена из `SecureKeyStore`.
+  final List<int>? privateSeed;
 }
 
 const String _currentIdentityKey = 'opensink_current_identity_v1';
@@ -289,6 +438,7 @@ final localIdentityProvider = FutureProvider<LocalIdentity>((ref) async {
       return LocalIdentity(
         userId: loaded.userId,
         signer: signerFromSeed(loaded.privateSeed),
+        privateSeed: loaded.privateSeed,
       );
     }
   }
@@ -319,11 +469,56 @@ final localIdentityProvider = FutureProvider<LocalIdentity>((ref) async {
   return LocalIdentity(
     userId: identity.userId,
     signer: CryptoSigner(identity.ed25519PrivateKey),
+    privateSeed: seed,
   );
 });
 
 final signerProvider = FutureProvider<Signer>((ref) async {
   return (await ref.watch(localIdentityProvider.future)).signer;
+});
+
+/// E2E-сессии, привязанные к Ed25519 identity.
+///
+/// Бандл детерминированно выводится из seed identity, поэтому публичный
+/// Ed25519-ключ бандла совпадает с `UserId` и восстанавливается после старта.
+final e2eSessionManagerProvider = FutureProvider<E2eSessionManager>((
+  ref,
+) async {
+  final identity = await ref.watch(localIdentityProvider.future);
+  var seed = identity.privateSeed;
+  if (seed == null) {
+    final stored = await ref
+        .watch(secureKeyStoreProvider)
+        .loadIdentity(identity.userId);
+    if (stored.isErr) {
+      throw StateError(
+        'Не удалось загрузить E2E identity: ${stored.unwrapErr()}',
+      );
+    }
+    seed = stored.unwrap().privateSeed;
+  }
+  final bundle = await X3DH().generateIdentityBoundKeyBundle(
+    identitySeed: SecretKey(Uint8List.fromList(seed)),
+  );
+  final store = SecureE2eSessionStore(
+    ref.watch(secureKeyStoreProvider),
+    scope: identity.userId.value,
+  );
+  return E2eSessionManager(localBundle: bundle, store: store);
+});
+
+/// Личный E2E-канал для sender-key пакетов.
+final e2eSenderKeyChannelProvider = FutureProvider<E2eSenderKeyChannel>((
+  ref,
+) async {
+  final identity = await ref.watch(localIdentityProvider.future);
+  final sessions = await ref.watch(e2eSessionManagerProvider.future);
+  final channel = E2eSenderKeyChannel(
+    localPeerId: PeerId(Uint8List.fromList(hexToBytes(identity.userId.value))),
+    sessions: sessions,
+  );
+  ref.onDispose(() => unawaited(channel.close()));
+  return channel;
 });
 
 final syncEngineProvider = FutureProvider<SyncEngineImpl>((ref) async {
@@ -338,11 +533,30 @@ final syncEngineProvider = FutureProvider<SyncEngineImpl>((ref) async {
   return engine;
 });
 
-/// Доставка sender keys. Production-реализация появится вместе с E2E-личными
-/// сообщениями; пока используется in-memory fake из `core_group`.
-final groupKeyDistributorProvider = Provider<GroupKeyDistributor>((ref) {
-  return InMemoryGroupKeyDistributor();
+/// Кэш/карантин sender key пакетов в защищённом хранилище.
+final senderKeyPackageStoreProvider = Provider<SenderKeyPackageStore>((ref) {
+  return SecureSenderKeyPackageStore(ref.watch(secureKeyStoreProvider));
 });
+
+/// Production-рассылка sender keys.
+///
+/// Пакеты подписываются ключом локальной identity и доставляются по личному
+/// E2E-каналу. Если сессия ещё не установлена, доставка fail-closed: пакет
+/// остаётся pending и повторяется через `retryPending`. Verified-кэш и
+/// карантин работают сразу.
+final groupKeyDistributorProvider =
+    FutureProvider<ProductionGroupKeyDistributor>((ref) async {
+      final identity = await ref.watch(localIdentityProvider.future);
+      final metadata = await ref.watch(groupMetadataStoreProvider.future);
+      final channel = await ref.watch(e2eSenderKeyChannelProvider.future);
+      return ProductionGroupKeyDistributor(
+        localUser: identity.userId,
+        signer: identity.signer,
+        delivery: E2eSenderKeyDelivery(channel: channel),
+        store: ref.watch(senderKeyPackageStoreProvider),
+        verifier: TrustedGroupSenderKeyVerifier(metadata),
+      );
+    });
 
 /// Доверенные метаданные групп (genesis, активная группа).
 final groupMetadataStoreProvider = FutureProvider<GroupMetadataStore>((
@@ -351,6 +565,51 @@ final groupMetadataStoreProvider = FutureProvider<GroupMetadataStore>((
   final db = await ref.watch(appDatabaseProvider.future);
   return DriftGroupMetadataStore(db);
 });
+
+/// Активный E2E-мост группы: presence-бандлы, сессии и приём sender keys.
+class GroupE2eWiring {
+  const GroupE2eWiring();
+}
+
+final groupE2eWiringProvider = FutureProvider.autoDispose
+    .family<GroupE2eWiring, GroupId>((ref, groupId) async {
+      final channel = await ref.watch(e2eSenderKeyChannelProvider.future);
+      final distributor = await ref.watch(groupKeyDistributorProvider.future);
+      final relay = await ref.watch(relayTransportProvider(groupId).future);
+      final signaling = await ref.watch(
+        signalingChannelProvider(groupId).future,
+      );
+      final adapter = TransportE2eDatagramTransport(relay);
+      await channel.bindTransport(groupId, adapter);
+      final packages = channel.received.listen((package) {
+        if (package.groupId != groupId) return;
+        unawaited(distributor.receive(package));
+      });
+      final established = channel.established.listen((_) {
+        unawaited(distributor.retryPending(groupId));
+      });
+      final presence = signaling.presence.listen((peer) {
+        final bundle = peer.capabilities.e2eBundle;
+        if (bundle == null) return;
+        unawaited(channel.registerBundle(groupId, peer.peerId, bundle));
+      });
+      ref.onDispose(() {
+        unawaited(presence.cancel());
+        unawaited(established.cancel());
+        unawaited(packages.cancel());
+        unawaited(channel.unbindTransport(groupId, adapter));
+        unawaited(adapter.close());
+      });
+      return const GroupE2eWiring();
+    });
+
+/// E2E-мост активной группы; живёт на уровне приложения, а не экрана.
+final activeGroupE2eWiringProvider =
+    FutureProvider.autoDispose<GroupE2eWiring?>((ref) async {
+      final groupId = await ref.watch(activeGroupIdProvider.future);
+      if (groupId == null) return null;
+      return ref.watch(groupE2eWiringProvider(groupId).future);
+    });
 
 /// Создание, join и открытие групп по сохранённому корню.
 ///
@@ -364,7 +623,7 @@ final groupLifecycleProvider = FutureProvider<GroupLifecycle>((ref) async {
   return GroupLifecycle(
     syncEngine: engine,
     metadataStore: metadataStore,
-    distributor: ref.watch(groupKeyDistributorProvider),
+    distributor: await ref.watch(groupKeyDistributorProvider.future),
     groupSecretStore: secretStore,
     inviteProofVerifier: verifiers,
     onGroupSecret: verifiers.rememberBytes,
@@ -494,8 +753,10 @@ class GroupOpenException implements Exception {
 final groupSyncBridgeProvider = FutureProvider.autoDispose
     .family<GroupSyncBridge, GroupId>((ref, groupId) async {
       final lifecycle = await ref.watch(groupLifecycleProvider.future);
+      final distributor = await ref.watch(groupKeyDistributorProvider.future);
       final verifiers = ref.watch(groupInviteProofVerifierRegistryProvider);
       await verifiers.preload(groupId);
+      await distributor.restore(groupId);
       GroupSyncBridge? bridge;
       var disposed = false;
       ref.onDispose(() {

@@ -42,7 +42,7 @@ OpenSink — кроссплатформенный P2P-мессенджер (Linu
 | `core_domain` | Модели, `Result<T, E>`, интерфейсы портов, in-memory fakes | Реализовано |
 | `core_crypto` | Identity, Ed25519, X25519, AEAD, HKDF, BIP-39, X3DH, Double Ratchet, Sender Keys, StateVault | Реализовано |
 | `core_protocol` | Protobuf-подобный wire-формат, `Envelope`, 10 типов сообщений, лимиты, кодек | Реализовано |
-| `core_storage` | Drift-схема v7, `DriftEventStore`, `SyncEventStore`, миграции, retention | Реализовано |
+| `core_storage` | Drift-схема v10, `DriftEventStore`, `SyncEventStore`, миграции, retention | Реализовано |
 | `core_signaling` | Nostr (NIP-01), WebTorrent-трекеры, пул реле, защищённый signaling-кодек | Реализовано; LAN/QR отсутствуют |
 | `core_peer` | WebRTC `PeerLink`/`Transport`, perfect negotiation, каналы, статистика | Реализовано |
 | `core_sync` | HLC-лог, anti-entropy, gossip, приоритетная загрузка, tombstones, pending | Реализовано |
@@ -93,9 +93,10 @@ OpenSink — кроссплатформенный P2P-мессенджер (Linu
 
 ## 6. Хранение (`core_storage`)
 
-Drift-схема v7. Основные таблицы: `events`, `groups`, `members`, `channels`, `peers`,
-`blobs_meta`, `sync_state`, `pending_events`, `schema_info`, `group_settings`.
-События `events` неизменяемы: `UPDATE`/`DELETE` запрещены SQLite-триггерами.
+Drift-схема v10. Основные таблицы: `events`, `groups`, `members`, `channels`, `peers`,
+`blobs_meta`, `sync_state`, `pending_events`, `blob_transfers`, `compacted_events`,
+`schema_info`, `group_settings`. События `events` неизменяемы: `UPDATE` запрещён
+SQLite-триггером; `DELETE` разрешён только для id из реестра `compacted_events`.
 `pending_events` — отдельная изменяемая очередь для событий, ожидающих membership.
 
 Инварианты `EventStore`:

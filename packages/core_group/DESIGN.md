@@ -125,7 +125,14 @@
 админу/владельцу задать эпоху вручную (только вперёд). `GroupController` при
 изменении эпохи отдаёт новый пакет ключа в `GroupKeyDistributor`; реализация
 рассылает его по E2E-зашифрованным личным сообщениям только оставшимся
-участникам. В тестах используется `InMemoryGroupKeyDistributor`.
+участникам. Каждый `SenderKeyPackage` подписывается Ed25519-ключом отправителя
+над каноническими `(groupId, epoch, sender, recipient, keyPackage)`; получатель
+проверяет подпись до verified-кэша. `E2eSenderKeyDelivery` передаёт подписанный
+пакет через `SenderKeyChannel` (контракт личного Double Ratchet/X3DH-канала).
+`ProductionGroupKeyDistributor` держит verified-кэш в `SecureKeyStore`, хранит
+неудачные доставки как pending для retry, а непроверенные пакеты — в карантине;
+`restore` перепроверяет подпись и кэш при старте. В unit-тестах используется
+`InMemoryGroupKeyDistributor` и in-memory `SenderKeyChannel`.
 
 ## 7. Решения poll (2026-10-24)
 
@@ -133,7 +140,7 @@
 |---|---|
 | Проверка подписи | Только в `core_sync` на уровне `Envelope`; `core_group` получает проверенные события |
 | Новые события в `SyncEventKind` | Добавить следующим шагом, вместе с каноническим форматом |
-| Раздача sender keys | Оставить интерфейс и fake; E2E-доставка — вне `core_group` |
+| Раздача sender keys | Интерфейс, fake, verified-кэш и карантин — в `core_group`; E2E-доставка — вне пакета через `SenderKeyDelivery` |
 | Срок инвайта | Проверять по HLC-времени события; clock skew — в `core_sync` |
 | Legacy `GroupState` | Мигрировать потребителей на `core_group.GroupState` и убрать старый |
 | Монотонность HLC цепочки | Неубывающий HLC; равный допустим |

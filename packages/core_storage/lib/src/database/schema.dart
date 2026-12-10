@@ -1,6 +1,6 @@
 library;
 
-/// SQL schema for OpenSink event store (current schema version 7).
+/// SQL schema for OpenSink event store (current schema version 10).
 ///
 /// All tables are created during database initialization. Migrations are
 /// handled alongside schema creation.
@@ -37,7 +37,7 @@ const String colValue = 'value';
 // -------------------------------------------------------------------------
 // Schema version
 // -------------------------------------------------------------------------
-const int schemaVersion = 7;
+const int schemaVersion = 10;
 
 // -------------------------------------------------------------------------
 // Migration DDL (applied in order, from current user_version to schemaVersion)
@@ -177,7 +177,44 @@ final Map<int, List<String>> migrations = {
   ],
   // v7: отдельная очередь pending-событий, переживающая рестарт движка.
   7: [migrateV6ToV7PendingEvents, migrateV6ToV7PendingEventsIndex],
+  // v8: персистентные чанки файловых передач.
+  8: [migrateV7ToV8BlobTransfers],
+  // v9: атрибуция блобов группе для групповых квот.
+  9: [migrateV8ToV9BlobGroup, migrateV8ToV9BlobGroupIndex],
+  // v10: реестр компакции superseded-маркеров; DELETE events разрешён только
+  // для id из реестра (DESIGN §9, вариант B).
+  10: [
+    'DROP TRIGGER IF EXISTS events_append_only_no_delete',
+    createCompactedEvents,
+    createCompactedEventsGroupIndex,
+    createEventsDeleteGuard,
+  ],
 };
+
+const String createCompactedEvents = '''
+CREATE TABLE IF NOT EXISTS compacted_events (
+  id TEXT NOT NULL PRIMARY KEY,
+  group_id TEXT NOT NULL,
+  channel_id TEXT,
+  author TEXT NOT NULL,
+  physical_ms INTEGER NOT NULL,
+  counter INTEGER NOT NULL
+)
+''';
+
+const String createCompactedEventsGroupIndex = '''
+CREATE INDEX IF NOT EXISTS idx_compacted_events_group ON compacted_events(group_id)
+''';
+
+/// DELETE events разрешён только для id, уже записанных в реестр компакции.
+const String createEventsDeleteGuard = '''
+CREATE TRIGGER IF NOT EXISTS events_delete_only_compacted
+BEFORE DELETE ON events
+WHEN NOT EXISTS (SELECT 1 FROM compacted_events WHERE id = OLD.id)
+BEGIN
+  SELECT RAISE(ABORT, 'events are append-only');
+END
+''';
 
 // -------------------------------------------------------------------------
 // CREATE TABLE statements
@@ -274,6 +311,38 @@ const String migrateV6ToV7PendingEvents = createPendingEvents;
 
 const String migrateV6ToV7PendingEventsIndex = createPendingEventsIndex;
 
+const String createBlobTransfers = '''
+CREATE TABLE IF NOT EXISTS blob_transfers (
+  file_id TEXT NOT NULL,
+  chunk_index INTEGER NOT NULL,
+  bytes BLOB NOT NULL,
+  received_at INTEGER NOT NULL,
+  group_id TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (file_id, chunk_index)
+)
+''';
+
+const String migrateV7ToV8BlobTransfers = '''
+CREATE TABLE IF NOT EXISTS blob_transfers (
+  file_id TEXT NOT NULL,
+  chunk_index INTEGER NOT NULL,
+  bytes BLOB NOT NULL,
+  received_at INTEGER NOT NULL,
+  PRIMARY KEY (file_id, chunk_index)
+)
+''';
+
+const String createBlobTransfersGroupIndex = '''
+CREATE INDEX IF NOT EXISTS idx_blob_transfers_group
+ON blob_transfers(group_id)
+''';
+
+const String migrateV8ToV9BlobGroup = '''
+ALTER TABLE blob_transfers ADD COLUMN group_id TEXT NOT NULL DEFAULT ''
+''';
+
+const String migrateV8ToV9BlobGroupIndex = createBlobTransfersGroupIndex;
+
 const String createSchemaInfo = '''
 CREATE TABLE IF NOT EXISTS schema_info (
   id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
@@ -316,11 +385,15 @@ List<String> get allDdl => [
   createBlobsMeta,
   createSyncState,
   createPendingEvents,
+  createBlobTransfers,
+  createBlobTransfersGroupIndex,
   createSchemaInfo,
   createGroupSettings,
   ...indexes,
   createGroupSettingsIndex,
   createPendingEventsIndex,
   migrateV4ToV5EventsNoUpdate,
-  migrateV4ToV5EventsNoDelete,
+  createCompactedEvents,
+  createCompactedEventsGroupIndex,
+  createEventsDeleteGuard,
 ];

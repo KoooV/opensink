@@ -238,7 +238,11 @@ class GroupSyncBridge implements domain.IGroupState {
     }
 
     final kind = _codec.kindOf(draft);
-    final payload = _codec.encode(draft);
+    // Удаление отсекает последнее известное событие удаляемого участника.
+    final cut = draft is domain.MemberRemoved
+        ? _syncEngine.lastEventOf(_groupId, draft.userId)?.value ?? ''
+        : '';
+    final payload = _codec.encode(draft, cutEventId: cut);
     if (payload.isErr) return domain.Err(payload.unwrapErr());
 
     GroupSyncError? preflightError;
@@ -432,6 +436,9 @@ class GroupSyncBridge implements domain.IGroupState {
       ownerId: source.ownerId,
       memberIds: source.members.keys.toSet(),
       channelIds: source.channels.keys.toSet(),
+      pendingJoins: Map<domain.UserId, String>.unmodifiable(
+        source.pendingJoins,
+      ),
       createdAt: source.createdAt,
       updatedAt: source.updatedAt,
     );
