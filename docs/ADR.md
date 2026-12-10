@@ -20,7 +20,7 @@ riverpod, protobuf, `package:cryptography`, drift.
 | `core_domain` | Модели, `Result`, интерфейсы, fakes | Реализовано |
 | `core_crypto` | Identity, Ed25519/X25519, AEAD, E2EE, StateVault | Реализовано |
 | `core_protocol` | Wire-формат, `Envelope`, сообщения, лимиты | Реализовано |
-| `core_storage` | Drift-схема v7, `EventStore`, `SyncEventStore` | Реализовано |
+| `core_storage` | Drift-схема v10, `EventStore`, `SyncEventStore` | Реализовано |
 | `core_signaling` | Nostr, WebTorrent-трекеры, пул реле | Реализовано; LAN/QR отсутствуют |
 | `core_peer` | WebRTC `PeerLink`/`Transport` | Реализовано |
 | `core_sync` | HLC-лог, anti-entropy, gossip | Реализовано |
