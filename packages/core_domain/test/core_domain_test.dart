@@ -226,7 +226,7 @@ void main() {
       final plan = topology.plan(
         {PeerId(Uint8List.fromList([1])), PeerId(Uint8List.fromList([2]))},
         {},
-      );
+      ).unwrap();
       expect(plan.type, TopologyType.mesh);
       expect(plan.participants.length, 2);
       expect(topology.plans.length, 1);

@@ -51,6 +51,8 @@ class WebRtcPeerLink implements PeerLink {
       StreamController<Incoming>.broadcast();
   final StreamController<PeerLinkState> _stateChanges =
       StreamController<PeerLinkState>.broadcast();
+  final StreamController<RtcRemoteAudio> _remoteAudio =
+      StreamController<RtcRemoteAudio>.broadcast();
   final Completer<void> _ready = Completer<void>();
 
   PeerLinkState _state = PeerLinkState.connecting;
@@ -81,6 +83,7 @@ class WebRtcPeerLink implements PeerLink {
   bool _remoteDescriptionSet = false;
   bool _needsNegotiation = false;
   bool _iceRestartRequested = false;
+  bool _mediaNegotiationRequested = false;
   bool _resetCycleActive = false;
   bool _resetOfferPending = false;
   int _lastResetSession = 0;
@@ -95,6 +98,14 @@ class WebRtcPeerLink implements PeerLink {
   int _receivedBytes = 0;
   int _lastStatsBytesSent = 0;
   DateTime? _lastStatsAt;
+
+  RtcAudioTrackOptions? _micOptions;
+  RtcAudioSender? _micSender;
+  AudioProfile? _audioProfile;
+  StreamSubscription<RtcRemoteAudio>? _remoteAudioSubscription;
+  int _lastInboundAudioBytes = 0;
+  int _inboundAudioBitrate = 0;
+  int _lastMediaStatsAtMs = 0;
 
   Timer? _connectTimer;
   Timer? _disconnectedTimer;
@@ -117,6 +128,12 @@ class WebRtcPeerLink implements PeerLink {
 
   @override
   PeerLinkStats get stats => _stats;
+
+  /// Входящие удалённые звуковые треки этого пира.
+  Stream<RtcRemoteAudio> get remoteAudio => _remoteAudio.stream;
+
+  /// Текущий профиль отправки; после пересоздания PC применяется снова.
+  AudioProfile? get audioProfile => _audioProfile;
 
   /// Запускает PeerConnection. Для инициатора сразу отправляет offer.
   Future<void> start() async {
@@ -161,6 +178,91 @@ class WebRtcPeerLink implements PeerLink {
         await _handleIce(signal);
       case PeerSignalKind.hangup:
         await _closeFromRemote();
+    }
+  }
+
+  /// Добавляет микрофон в живое соединение (renegotiation).
+  Future<RtcAudioSender> addMicrophone(RtcAudioTrackOptions options) async {
+    final pc = _pc;
+    if (_closed || pc == null) {
+      throw const PeerClosed();
+    }
+    _micOptions = options;
+    final sender = await pc.addMicrophone(options);
+    _micSender = sender;
+    final profile = _audioProfile;
+    if (profile != null) {
+      await sender.setMaxBitrate(profile.maxBitrateKbps * 1000);
+      await sender.setDtx(profile.dtx);
+    }
+    _scheduleNegotiation(force: true);
+    return sender;
+  }
+
+  /// Убирает микрофон и просит повторное согласование.
+  Future<void> removeMicrophone() async {
+    _micOptions = null;
+    _micSender = null;
+    final pc = _pc;
+    if (_closed || pc == null) return;
+    await pc.removeMicrophone();
+    _scheduleNegotiation(force: true);
+  }
+
+  /// Применяет профиль звука к отправителю.
+  Future<void> applyAudioProfile(AudioProfile profile) async {
+    _audioProfile = profile;
+    final sender = _micSender;
+    if (sender == null) return;
+    await sender.setMaxBitrate(profile.maxBitrateKbps * 1000);
+    await sender.setDtx(profile.dtx);
+  }
+
+  /// Снимок RTP-метрик звука (inbound-rtp).
+  Future<MediaStats?> mediaStats() async {
+    final pc = _pc;
+    if (pc == null || _closed) return null;
+    try {
+      final reports = await pc.getStats();
+      var lost = 0.0;
+      var received = 0.0;
+      var jitterMs = 0.0;
+      var audioLevel = 0.0;
+      var bytes = 0;
+      var hasAudio = false;
+      for (final report in reports) {
+        if (report.type != 'inbound-rtp') continue;
+        final kind = report.values['kind'];
+        if (kind != null && kind != 'audio') continue;
+        hasAudio = true;
+        lost += (report.number('packetsLost') ?? 0).toDouble();
+        received += (report.number('packetsReceived') ?? 0).toDouble();
+        jitterMs = (report.number('jitter') ?? 0) * 1000;
+        audioLevel = (report.number('audioLevel') ?? 0).toDouble();
+        bytes += (report.number('bytesReceived') ?? 0).toInt();
+      }
+      if (!hasAudio) return null;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      if (_lastMediaStatsAtMs != 0 &&
+          bytes >= _lastInboundAudioBytes &&
+          now > _lastMediaStatsAtMs) {
+        final seconds = (now - _lastMediaStatsAtMs) / 1000;
+        _inboundAudioBitrate =
+            (((bytes - _lastInboundAudioBytes) * 8) / seconds).round();
+      }
+      _lastMediaStatsAtMs = now;
+      _lastInboundAudioBytes = bytes;
+      final total = lost + received;
+      return MediaStats(
+        loss: total > 0 ? (lost / total).clamp(0.0, 1.0).toDouble() : 0,
+        jitterMs: jitterMs,
+        rttMs: _stats.rtt.inMilliseconds.toDouble(),
+        inboundBitrate: _inboundAudioBitrate,
+        audioLevel: audioLevel.clamp(0.0, 1.0).toDouble(),
+        timestampMs: now,
+      );
+    } catch (_) {
+      return null;
     }
   }
 
@@ -268,10 +370,30 @@ class WebRtcPeerLink implements PeerLink {
     _subscriptions.add(
       pc.negotiationNeeded.listen((_) {
         if (_shouldOffer && !_initializing) {
-          _scheduleNegotiation();
+          _scheduleNegotiation(force: true);
         }
       }),
     );
+    await _remoteAudioSubscription?.cancel();
+    _remoteAudioSubscription = pc.remoteAudio.listen((audio) {
+      if (!_remoteAudio.isClosed) _remoteAudio.add(audio);
+    });
+
+    if (_micOptions != null) {
+      // Пересоздание PC: микрофон возвращается в новое соединение.
+      try {
+        final sender = await pc.addMicrophone(_micOptions!);
+        _micSender = sender;
+        final profile = _audioProfile;
+        if (profile != null) {
+          await sender.setMaxBitrate(profile.maxBitrateKbps * 1000);
+          await sender.setDtx(profile.dtx);
+        }
+        _mediaNegotiationRequested = true;
+      } catch (_) {
+        // Микрофон недоступен: звонок продолжается без него.
+      }
+    }
 
     if (createChannels) {
       _shouldOffer = true;
@@ -683,11 +805,14 @@ class WebRtcPeerLink implements PeerLink {
     });
   }
 
-  void _scheduleNegotiation({bool iceRestart = false}) {
+  void _scheduleNegotiation({bool iceRestart = false, bool force = false}) {
     if (_closed || _pc == null) {
       return;
     }
-    if (_state == PeerLinkState.connected && !iceRestart) {
+    if (force) _mediaNegotiationRequested = true;
+    if (_state == PeerLinkState.connected &&
+        !iceRestart &&
+        !_mediaNegotiationRequested) {
       // После установления соединения negotiationneeded от платформы может
       // приходить повторно; новые изменения запрашиваются явно.
       return;
@@ -728,7 +853,9 @@ class WebRtcPeerLink implements PeerLink {
                 pc != null &&
                 !_answeringOffer &&
                 pc.signalingState == RtcSignalingState.stable &&
-                (_state != PeerLinkState.connected || _iceRestartRequested);
+                (_state != PeerLinkState.connected ||
+                    _iceRestartRequested ||
+                    _mediaNegotiationRequested);
             if (canNegotiate) {
               _needsNegotiation = false;
               _scheduleNegotiation();
@@ -756,6 +883,7 @@ class WebRtcPeerLink implements PeerLink {
     }
     final restart = _iceRestartRequested;
     _iceRestartRequested = false;
+    _mediaNegotiationRequested = false;
     _makingOffer = true;
     try {
       _localSession = _nextSession();
@@ -1102,6 +1230,9 @@ class WebRtcPeerLink implements PeerLink {
     if (!_stateChanges.isClosed) {
       await _stateChanges.close();
     }
+    if (!_remoteAudio.isClosed) {
+      await _remoteAudio.close();
+    }
   }
 
   Future<void> _disposeConnection() async {
@@ -1127,8 +1258,12 @@ class WebRtcPeerLink implements PeerLink {
     _makingOffer = false;
     _answeringOffer = false;
     _needsNegotiation = false;
+    _mediaNegotiationRequested = false;
+    _micSender = null;
     _resetCycleActive = false;
     _negotiationInFlight = null;
+    await _remoteAudioSubscription?.cancel();
+    _remoteAudioSubscription = null;
     if (pc != null) {
       try {
         await pc.close().timeout(const Duration(seconds: 3));

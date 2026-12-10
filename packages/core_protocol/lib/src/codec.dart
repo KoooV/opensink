@@ -322,6 +322,8 @@ class ProtocolCodec {
           return Ok(RelayFrame.fromBytes(envelope.payload));
         case MessageType.leaderLease:
           return Ok(LeaderLease.fromBytes(envelope.payload));
+        case MessageType.mediaControl:
+          return Ok(MediaControl.fromBytes(envelope.payload));
         case MessageType.unknown:
           return Err(UnknownMessageType(envelope.type.value));
         default:

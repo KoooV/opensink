@@ -8,6 +8,7 @@ import 'package:core_signaling/core_signaling.dart';
 
 import 'config.dart';
 import 'errors.dart';
+import 'media/media_sessions.dart';
 import 'network_change.dart';
 import 'peer_link.dart';
 import 'policy.dart';
@@ -54,6 +55,10 @@ class WebRtcTransport implements Transport {
   final Set<String> _joinedTopics = <String>{};
   final Set<PeerId> _accepting = <PeerId>{};
 
+  late final WebRtcMediaSessions mediaSessions = WebRtcMediaSessions(this);
+  late final WebRtcMediaControlChannel mediaControls =
+      WebRtcMediaControlChannel(this);
+
   StreamSubscription<SignalingPacket>? _packetSubscription;
   StreamSubscription<void>? _networkSubscription;
   Future<void>? _starting;
@@ -90,6 +95,9 @@ class WebRtcTransport implements Transport {
 
   @override
   PeerLinkStats? statsFor(PeerId peerId) => linkFor(peerId)?.stats;
+
+  /// Медиа-сессия пира; `null` — прямого линка нет.
+  MediaSession? mediaFor(PeerId peerId) => mediaSessions.sessionFor(peerId);
 
   Future<void> start() => _ensureStarted();
 
@@ -217,6 +225,8 @@ class WebRtcTransport implements Transport {
     _packetSubscription = null;
     await _networkSubscription?.cancel();
     _networkSubscription = null;
+    await mediaSessions.close();
+    await mediaControls.close();
     for (final peerId in List<PeerId>.of(_links.keys)) {
       await _removeLink(peerId, notifyRemote: true);
     }

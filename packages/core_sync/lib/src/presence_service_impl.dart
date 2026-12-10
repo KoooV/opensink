@@ -25,6 +25,9 @@ class PresenceServiceImpl implements PresenceService {
   StreamSubscription<EphemeralChatEvent>? _subscription;
   UserPresenceStatus _localStatus = UserPresenceStatus.online;
   ChannelId? _localVoiceChannel;
+  String? _localCallId;
+  bool _localMuted = false;
+  bool _localDeafened = false;
   bool _closed = false;
 
   @override
@@ -59,6 +62,27 @@ class PresenceServiceImpl implements PresenceService {
   }
 
   @override
+  Future<void> setVoiceState({
+    String? callId,
+    bool? muted,
+    bool? deafened,
+    bool clearCall = false,
+  }) async {
+    if (clearCall) {
+      _localCallId = null;
+    } else if (callId != null) {
+      _localCallId = callId;
+    }
+    if (muted != null) _localMuted = muted;
+    if (deafened != null) _localDeafened = deafened;
+    if (_localDeafened) {
+      // Deafen глушит микрофон (D2б).
+      _localMuted = true;
+    }
+    await _publishPresence();
+  }
+
+  @override
   Future<void> setTyping(ChannelId channelId, bool typing) async {
     final now = _nowMs();
     await bus.publish(
@@ -76,6 +100,9 @@ class PresenceServiceImpl implements PresenceService {
       userId: localUser,
       status: status ?? _localStatus,
       voiceChannelId: _localVoiceChannel?.value,
+      callId: _localCallId,
+      muted: _localMuted,
+      deafened: _localDeafened,
       expiresAtMs: now + presenceTtl.inMilliseconds,
     );
     _apply(event);
@@ -97,6 +124,9 @@ class PresenceServiceImpl implements PresenceService {
           userId: event.userId,
           status: status,
           voiceChannelId: event.voiceChannelId,
+          callId: event.callId,
+          muted: event.muted,
+          deafened: event.deafened,
           expiresAtMs: event.expiresAtMs,
         );
       case EphemeralChatEventKind.typing:

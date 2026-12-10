@@ -51,10 +51,30 @@ class FlutterRtcPeerConnection implements RtcPeerConnection {
     _pc.onRenegotiationNeeded = () {
       _negotiationNeeded.add(null);
     };
+    // TODO(verify): имена полей RTCTrackEvent сверены без pub-cache.
+    _pc.onTrack = (event) {
+      final track = event.track;
+      if (track == null) return;
+      final streams = event.streams;
+      _remoteAudio.add(
+        RtcRemoteAudio(
+          trackId: track.id ?? '',
+          streamId: streams != null && streams.isNotEmpty
+              ? (streams.first.id ?? '')
+              : '',
+          setVolume: (level) => track.setVolume(level),
+        ),
+      );
+    };
   }
 
   final rtc.RTCPeerConnection _pc;
   RtcSignalingState _signalingState;
+  rtc.MediaStream? _micStream;
+  rtc.RTCRtpSender? _micSender;
+  Map<String, Object?>? _audioParameters;
+  final StreamController<RtcRemoteAudio> _remoteAudio =
+      StreamController<RtcRemoteAudio>.broadcast();
   final StreamController<RtcIceCandidateData> _iceCandidates =
       StreamController<RtcIceCandidateData>.broadcast();
   final StreamController<RtcConnectionState> _connectionStates =
@@ -83,6 +103,63 @@ class FlutterRtcPeerConnection implements RtcPeerConnection {
 
   @override
   Stream<void> get negotiationNeeded => _negotiationNeeded.stream;
+
+  @override
+  Stream<RtcRemoteAudio> get remoteAudio => _remoteAudio.stream;
+
+  @override
+  Map<String, Object?>? get audioParameters => _audioParameters;
+
+  /// Микрофон добавляется в существующее соединение; offer строит peer-link.
+  @override
+  Future<RtcAudioSender> addMicrophone(RtcAudioTrackOptions options) async {
+    await removeMicrophone();
+    final constraints = <String, dynamic>{
+      'audio': <String, dynamic>{
+        'echoCancellation': options.echoCancellation,
+        'noiseSuppression': options.noiseSuppression,
+        'autoGainControl': options.autoGainControl,
+        if (options.deviceId != null) 'deviceId': options.deviceId,
+      },
+      'video': false,
+    };
+    final stream = await rtc.navigator.mediaDevices.getUserMedia(constraints);
+    final tracks = stream.getAudioTracks();
+    if (tracks.isEmpty) {
+      await stream.dispose();
+      throw StateError('no audio track');
+    }
+    final sender = await _pc.addTrack(tracks.first, stream);
+    _micStream = stream;
+    _micSender = sender;
+    _audioParameters = const <String, Object?>{};
+    return FlutterRtcAudioSender(sender, (params) => _audioParameters = params);
+  }
+
+  @override
+  Future<void> removeMicrophone() async {
+    final sender = _micSender;
+    _micSender = null;
+    if (sender != null) {
+      try {
+        await _pc.removeTrack(sender);
+      } catch (_) {
+        // Соединение могло уже закрыться.
+      }
+    }
+    final stream = _micStream;
+    _micStream = null;
+    if (stream != null) {
+      try {
+        for (final track in stream.getTracks()) {
+          await track.stop();
+        }
+        await stream.dispose();
+      } catch (_) {
+        // Треки уже остановлены платформой.
+      }
+    }
+  }
 
   @override
   Future<RtcSessionDescriptionData> createOffer({
@@ -146,10 +223,12 @@ class FlutterRtcPeerConnection implements RtcPeerConnection {
     } catch (_) {
       // На web dispose не реализован; close достаточно.
     }
+    await removeMicrophone();
     await _iceCandidates.close();
     await _connectionStates.close();
     await _dataChannels.close();
     await _negotiationNeeded.close();
+    await _remoteAudio.close();
   }
 
   @override
@@ -178,6 +257,45 @@ class FlutterRtcPeerConnection implements RtcPeerConnection {
     }
     final channel = await _pc.createDataChannel(label, init);
     return FlutterRtcDataChannel(channel);
+  }
+}
+
+class FlutterRtcAudioSender implements RtcAudioSender {
+  FlutterRtcAudioSender(this._sender, this._onParameters);
+
+  final rtc.RTCRtpSender _sender;
+  final void Function(Map<String, Object?>) _onParameters;
+  Map<String, Object?>? _parameters;
+
+  @override
+  Map<String, Object?>? get parameters => _parameters;
+
+  @override
+  Future<void> setMaxBitrate(int bitsPerSecond) async {
+    // TODO(verify): RTCRtpSender.getParameters/setParameters и
+    // encodings[].maxBitrate сверены без pub-cache.
+    final parameters = await _sender.getParameters();
+    final encodings = parameters.encodings;
+    if (encodings == null || encodings.isEmpty) {
+      return;
+    }
+    for (final encoding in encodings) {
+      encoding.maxBitrate = bitsPerSecond;
+    }
+    await _sender.setParameters(parameters);
+    _parameters = <String, Object?>{'maxBitrate': bitsPerSecond};
+    _onParameters(_parameters!);
+  }
+
+  @override
+  Future<void> setDtx(bool enabled) async {
+    // flutter_webrtc не даёт менять fmtp Opus: DTX включается в профиле
+    // создания трека и отражается только в параметрах для диагностики.
+    _parameters = <String, Object?>{
+      ...?_parameters,
+      'dtx': enabled,
+    };
+    _onParameters(_parameters!);
   }
 }
 

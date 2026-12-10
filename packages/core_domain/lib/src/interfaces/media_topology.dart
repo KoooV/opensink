@@ -1,8 +1,6 @@
-import '../../core_domain.dart' show FakeMediaTopology;
 import '../models/identifiers.dart';
+import '../result.dart';
 import 'package:meta/meta.dart';
-
-import 'fakes.dart' show FakeMediaTopology;
 
 /// Возможности участника медиасессии (кодеки, аппаратное ускорение и т.п.).
 @immutable
@@ -26,6 +24,25 @@ enum TopologyType {
   hosted,
 }
 
+/// Причина отказа топологии.
+sealed class MediaTopologyError {
+  const MediaTopologyError();
+}
+
+class MediaTopologyCapacityExceeded extends MediaTopologyError {
+  const MediaTopologyCapacityExceeded(this.limit);
+  final int limit;
+  @override
+  String toString() => 'MediaTopologyCapacityExceeded($limit)';
+}
+
+class MediaTopologyUnsupported extends MediaTopologyError {
+  const MediaTopologyUnsupported(this.reason);
+  final String reason;
+  @override
+  String toString() => 'MediaTopologyUnsupported($reason)';
+}
+
 /// План топологии медиасессии.
 @immutable
 class TopologyPlan {
@@ -46,7 +63,13 @@ class TopologyPlan {
 /// Реализация в core_media; для тестов — [FakeMediaTopology].
 abstract class MediaTopology {
   /// Вычисляет план топологии для участников и их возможностей.
-  TopologyPlan plan(Set<PeerId> participants, Map<PeerId, PeerCapabilities> capabilities);
+  ///
+  /// Отказ типизирован: лимит участников превышен — `Err`.
+  Result<TopologyPlan, MediaTopologyError> plan(
+    Set<PeerId> participants,
+    Map<PeerId, PeerCapabilities> capabilities, {
+    int? maxParticipants,
+  });
 
   /// Закрывает топологию.
   Future<void> close();

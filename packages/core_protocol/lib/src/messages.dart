@@ -1309,6 +1309,149 @@ class CallControl {
   String toString() => 'CallControl(callId=$callId, type=$callType)';
 }
 
+/// Вид адресной медиа-команды.
+class MediaControlType {
+  const MediaControlType._(this.value);
+  final int value;
+
+  static const unknown = MediaControlType._(0);
+  static const trackRestart = MediaControlType._(1);
+  static const profileChange = MediaControlType._(2);
+
+  bool get isKnown => value >= 1 && value <= 2;
+
+  static MediaControlType fromInt(int value) {
+    switch (value) {
+      case 0:
+        return unknown;
+      case 1:
+        return trackRestart;
+      case 2:
+        return profileChange;
+      default:
+        return MediaControlType._(value);
+    }
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MediaControlType &&
+          runtimeType == other.runtimeType &&
+          value == other.value;
+
+  @override
+  int get hashCode => value.hashCode;
+
+  @override
+  String toString() => 'MediaControlType($value)';
+}
+
+/// MediaControl — адресная команда медиа по control-каналу.
+///
+/// Медиа-SDP идёт по PeerSignal; это сообщение только для перезапуска
+/// трека и смены профиля.
+class MediaControl {
+  MediaControl({
+    required this.callId,
+    required this.kind,
+    this.maxBitrateKbps = 0,
+    this.reason = '',
+    this._unknownFields = const <int, Uint8List>{},
+  });
+
+  final String callId;
+  final MediaControlType kind;
+  final int maxBitrateKbps;
+  final String reason;
+  final Map<int, Uint8List> _unknownFields;
+
+  void writeTo(ProtoWriter writer) {
+    writer.writeStringField(1, callId);
+    writer.writeVarintField(2, kind.value);
+    if (maxBitrateKbps != 0) {
+      writer.writeVarintField(3, maxBitrateKbps);
+    }
+    if (reason.isNotEmpty) {
+      writer.writeStringField(4, reason);
+    }
+    writer.writeUnknownFields(_unknownFields);
+  }
+
+  Uint8List toBytes() {
+    final writer = ProtoWriter();
+    writeTo(writer);
+    return writer.finish();
+  }
+
+  static MediaControl fromBytes(Uint8List bytes) {
+    return fromReader(ProtoReader(bytes));
+  }
+
+  static MediaControl fromReader(ProtoReader reader) {
+    String callId = '';
+    int kindValue = 0;
+    int maxBitrateKbps = 0;
+    String reason = '';
+    final unknown = <int, Uint8List>{};
+
+    while (true) {
+      final start = reader.mark();
+      final tag = reader.readTag();
+      if (tag == null) break;
+      final (fieldNumber, wireType) = tag;
+      switch (fieldNumber) {
+        case 1:
+          callId = reader.readStringField();
+          break;
+        case 2:
+          kindValue = reader.readVarint();
+          break;
+        case 3:
+          maxBitrateKbps = reader.readVarint();
+          break;
+        case 4:
+          reason = reader.readStringField();
+          break;
+        default:
+          reader.consumeField(wireType);
+          unknown[fieldNumber] = reader.slice(start, reader.position);
+          break;
+      }
+    }
+
+    return MediaControl(
+      callId: callId,
+      kind: MediaControlType.fromInt(kindValue),
+      maxBitrateKbps: maxBitrateKbps,
+      reason: reason,
+      unknownFields: unknown,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MediaControl &&
+          runtimeType == other.runtimeType &&
+          callId == other.callId &&
+          kind == other.kind &&
+          maxBitrateKbps == other.maxBitrateKbps &&
+          reason == other.reason &&
+          _mapEquals(_unknownFields, other._unknownFields);
+
+  @override
+  int get hashCode =>
+      callId.hashCode ^
+      kind.hashCode ^
+      maxBitrateKbps.hashCode ^
+      reason.hashCode ^
+      _unknownFields.hashCode;
+
+  @override
+  String toString() => 'MediaControl(callId=$callId, kind=$kind)';
+}
+
 /// LeaderLease — аренда лидера группы для консенсуса порядка событий.
 class LeaderLease {
   LeaderLease({

@@ -79,6 +79,10 @@ class FakeRtcPeerConnection implements RtcPeerConnection {
       StreamController<RtcDataChannel>.broadcast();
   final StreamController<void> _negotiationNeeded =
       StreamController<void>.broadcast();
+  final StreamController<RtcRemoteAudio> _remoteAudio =
+      StreamController<RtcRemoteAudio>.broadcast();
+
+  Map<String, Object?>? _audioParameters;
 
   RtcSignalingState _signalingState = RtcSignalingState.stable;
   RtcConnectionState _connectionState = RtcConnectionState.newState;
@@ -249,6 +253,30 @@ class FakeRtcPeerConnection implements RtcPeerConnection {
   }
 
   @override
+  Stream<RtcRemoteAudio> get remoteAudio => _remoteAudio.stream;
+
+  @override
+  Map<String, Object?>? get audioParameters => _audioParameters;
+
+  @override
+  Future<RtcAudioSender> addMicrophone(RtcAudioTrackOptions options) async {
+    final sender = FakeRtcAudioSender(options);
+    _audioParameters = <String, Object?>{};
+    _negotiationNeeded.add(null);
+    return sender;
+  }
+
+  @override
+  Future<void> removeMicrophone() async {
+    _audioParameters = null;
+  }
+
+  /// Тест: входящий удалённый трек.
+  void emitRemoteAudio(RtcRemoteAudio audio) {
+    if (!_remoteAudio.isClosed) _remoteAudio.add(audio);
+  }
+
+  @override
   Future<void> addIceCandidate(RtcIceCandidateData candidate) async {}
 
   @override
@@ -276,6 +304,7 @@ class FakeRtcPeerConnection implements RtcPeerConnection {
     await _connectionStates.close();
     await _dataChannels.close();
     await _negotiationNeeded.close();
+    await _remoteAudio.close();
   }
 
   @override
@@ -374,6 +403,30 @@ class FakeRtcPeerConnection implements RtcPeerConnection {
 
   void recordReceived(int bytes) {
     _receivedBytes += bytes;
+  }
+}
+
+class FakeRtcAudioSender implements RtcAudioSender {
+  FakeRtcAudioSender(this.options);
+
+  final RtcAudioTrackOptions options;
+  final List<int> bitrates = <int>[];
+  bool dtx = false;
+  Map<String, Object?>? _parameters;
+
+  @override
+  Map<String, Object?>? get parameters => _parameters;
+
+  @override
+  Future<void> setMaxBitrate(int bitsPerSecond) async {
+    bitrates.add(bitsPerSecond);
+    _parameters = <String, Object?>{'maxBitrate': bitsPerSecond};
+  }
+
+  @override
+  Future<void> setDtx(bool enabled) async {
+    dtx = enabled;
+    _parameters = <String, Object?>{...?_parameters, 'dtx': enabled};
   }
 }
 

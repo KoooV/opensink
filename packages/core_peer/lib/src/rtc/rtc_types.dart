@@ -70,6 +70,48 @@ class RtcStats {
   bool boolean(String key) => values[key] == true;
 }
 
+/// Настройки локального микрофона.
+@immutable
+class RtcAudioTrackOptions {
+  const RtcAudioTrackOptions({
+    this.echoCancellation = true,
+    this.noiseSuppression = true,
+    this.autoGainControl = true,
+    this.deviceId,
+  });
+
+  final bool echoCancellation;
+  final bool noiseSuppression;
+  final bool autoGainControl;
+  final String? deviceId;
+}
+
+/// Параметры отправки звука (потолок битрейта, DTX).
+abstract interface class RtcAudioSender {
+  Future<void> setMaxBitrate(int bitsPerSecond);
+
+  Future<void> setDtx(bool enabled);
+
+  /// Текущие параметры отправителя (encodings[].maxBitrate и т.п.).
+  Map<String, Object?>? get parameters;
+}
+
+/// Входящий удалённый аудио-трек.
+@immutable
+class RtcRemoteAudio {
+  const RtcRemoteAudio({
+    required this.trackId,
+    required this.streamId,
+    this.setVolume,
+  });
+
+  final String trackId;
+  final String streamId;
+
+  /// Громкость трека; `null` — платформа не умеет.
+  final Future<void> Function(double level)? setVolume;
+}
+
 /// Канал данных с потоками, не зависящими от платформы.
 abstract interface class RtcDataChannel {
   String get label;
@@ -121,6 +163,18 @@ abstract interface class RtcPeerConnection {
     required bool ordered,
     int? maxRetransmits,
   });
+
+  /// Добавляет микрофон в существующее соединение (renegotiation).
+  Future<RtcAudioSender> addMicrophone(RtcAudioTrackOptions options);
+
+  /// Убирает локальный микрофон из соединения.
+  Future<void> removeMicrophone();
+
+  /// Входящие удалённые аудио-треки.
+  Stream<RtcRemoteAudio> get remoteAudio;
+
+  /// Параметры текущего отправителя звука.
+  Map<String, Object?>? get audioParameters;
 }
 
 abstract interface class RtcPeerFactory {

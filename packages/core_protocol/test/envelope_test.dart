@@ -124,6 +124,17 @@ Envelope _makeEnvelope({
       expect(CallControl.fromBytes(message.toBytes()), message);
     });
 
+    test('MediaControl', () {
+      final message = MediaControl(
+        callId: 'call-1',
+        kind: MediaControlType.trackRestart,
+        maxBitrateKbps: 24,
+        reason: 'noInboundRtp',
+      );
+      expect(MediaControl.fromBytes(message.toBytes()), message);
+      expect(MessageType.mediaControl.isKnown, isTrue);
+    });
+
     test('RelayFrame', () {
       final message = RelayFrame(
         dst: Uint8List.fromList([4, 5, 6]),

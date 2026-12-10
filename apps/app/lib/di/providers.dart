@@ -6,6 +6,7 @@ import 'package:core_crypto/core_crypto.dart';
 import 'package:core_domain/core_domain.dart';
 import 'package:core_domain/core_domain.dart' as domain;
 import 'package:core_group/core_group.dart';
+import 'package:core_media/core_media.dart' show MeshTopology;
 import 'package:core_peer/core_peer.dart' show WebRtcTransport;
 import 'package:core_peer/core_peer_flutter.dart' show FlutterRtcPeerFactory;
 import 'package:core_relay/core_relay.dart';
@@ -237,7 +238,9 @@ SignalingPlatform _signalingPlatform() {
 }
 
 final mediaTopologyProvider = Provider<MediaTopology>((ref) {
-  return FakeMediaTopology();
+  final topology = MeshTopology();
+  ref.onDispose(() => unawaited(topology.close()));
+  return topology;
 });
 
 final storageBackendProvider = Provider<StorageBackend>((ref) {

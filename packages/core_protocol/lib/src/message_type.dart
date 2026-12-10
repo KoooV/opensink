@@ -9,7 +9,7 @@ class MessageType {
   final int value;
 
   /// Тип известен текущей версией протокола.
-  bool get isKnown => value >= 1 && value <= 10;
+  bool get isKnown => value >= 1 && value <= 11;
 
   static const unknown = MessageType._(0);
   static const chatEvent = MessageType._(1);
@@ -22,6 +22,9 @@ class MessageType {
   static const callControl = MessageType._(8);
   static const relayFrame = MessageType._(9);
   static const leaderLease = MessageType._(10);
+
+  /// Адресная команда медиа (перезапуск трека, смена профиля).
+  static const mediaControl = MessageType._(11);
 
   static MessageType fromInt(int value) {
     switch (value) {
@@ -47,6 +50,8 @@ class MessageType {
         return relayFrame;
       case 10:
         return leaderLease;
+      case 11:
+        return mediaControl;
       default:
         return MessageType._(value);
     }
@@ -74,6 +79,7 @@ class MessageType {
       8 => 'CALL_CONTROL',
       9 => 'RELAY_FRAME',
       10 => 'LEADER_LEASE',
+      11 => 'MEDIA_CONTROL',
       _ => 'TYPE($value)',
     };
     return 'MessageType($name)';

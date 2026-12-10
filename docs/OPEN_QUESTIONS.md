@@ -10,7 +10,6 @@
 |---|--------|--------|
 | TODO-01 | `packages/core_crypto/test/bip39_integrity_test.dart:55` | Q33 |
 | TODO-02 | `packages/core_crypto/test/bip39_integrity_test.dart:172` | Q33 |
-| TODO-04 | `packages/core_media/lib/core_media.dart:3` | Q13 |
 | TODO-06 | `packages/core_signaling/lib/src/nostr_signaling.dart:31` | Q17 |
 | TODO-07 | `packages/core_signaling/lib/src/tracker_signaling.dart:28` | Q17 |
 | TODO-08 | `packages/core_storage/test/schema_v3_snapshot.dart:3` | Q26 |
@@ -38,10 +37,15 @@ in-app достаточно для MVP). Остаётся конфигураци
 TTL SPK (предлагается 7 дней), grace period и распространение новой SPK без
 координатора остаются открытыми. Триггер ротации должен определить слой групп.
 
-## Q13 — `core_media`: звонки, экран, топологии
+## Q13 — `core_media`: остаточные пункты Layer-11
 
-`packages/core_media/lib/core_media.dart:3` содержит `TODO(verify)`. Нужно
-реализовать `MediaTopology`, управление звонками и захват экрана.
+Звонки, `MeshTopology`, профиль звука, детектор говорящего и восстановление
+реализованы в `core_media`; захват экрана — Layer-12, hosted — Layer-13.
+Открыто: S0 (renegotiation `addTrack` на живом линке) не прогнан — в окружении
+нет Flutter SDK; имена `flutter_webrtc` в `flutter_rtc.dart` и `Helper` для
+устройств/маршрута не сверены с pub-cache; `AudioDevices` и `AutoplayGate`
+реализованы только для web (заглушка-жест), выбор устройств и Android-маршрут
+ждут проверки API; DI `CallService`/`MediaSessions` в `apps/app` не подключён.
 
 ## Q17 — `core_signaling`: публичная инфраструктура и LAN/QR
 

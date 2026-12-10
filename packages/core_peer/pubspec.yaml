@@ -12,6 +12,8 @@ dependencies:
     sdk: flutter
   core_domain:
     path: ../core_domain
+  core_protocol:
+    path: ../core_protocol
   core_signaling:
     path: ../core_signaling
   flutter_webrtc: ^1.6.2

@@ -20,6 +20,8 @@ dependencies:
     path: ../../packages/core_relay
   core_signaling:
     path: ../../packages/core_signaling
+  core_media:
+    path: ../../packages/core_media
   core_peer:
     path: ../../packages/core_peer
   core_protocol:

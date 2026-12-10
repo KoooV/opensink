@@ -353,6 +353,19 @@ class _FailInjectingConnection implements RtcPeerConnection {
   );
 
   @override
+  Future<RtcAudioSender> addMicrophone(RtcAudioTrackOptions options) =>
+      _inner.addMicrophone(options);
+
+  @override
+  Future<void> removeMicrophone() => _inner.removeMicrophone();
+
+  @override
+  Stream<RtcRemoteAudio> get remoteAudio => _inner.remoteAudio;
+
+  @override
+  Map<String, Object?>? get audioParameters => _inner.audioParameters;
+
+  @override
   Future<void> close() async {
     await _subscription.cancel();
     await _inner.close();

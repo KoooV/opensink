@@ -19,6 +19,9 @@ import '../interfaces/sync_engine.dart';
 import '../interfaces/group_state.dart';
 import '../interfaces/secure_key_store.dart';
 import '../interfaces/screen_capture_source.dart';
+import '../models/media.dart';
+import '../models/audio_devices.dart';
+import '../models/autoplay.dart';
 
 // ---------------------------------------------------------------------------
 // SignalingChannel
@@ -244,19 +247,320 @@ class FakeMediaTopology implements MediaTopology {
   final _plans = <TopologyPlan>[];
 
   @override
-  TopologyPlan plan(
+  Result<TopologyPlan, MediaTopologyError> plan(
     Set<PeerId> participants,
-    Map<PeerId, PeerCapabilities> capabilities,
-  ) {
+    Map<PeerId, PeerCapabilities> capabilities, {
+    int? maxParticipants,
+  }) {
+    final limit = maxParticipants ?? 6;
+    if (participants.length > limit) {
+      return Err(MediaTopologyCapacityExceeded(limit));
+    }
     final plan = TopologyPlan(
       type: TopologyType.mesh,
       participants: Set.unmodifiable(participants),
     );
     _plans.add(plan);
-    return plan;
+    return Ok(plan);
   }
 
   List<TopologyPlan> get plans => List.unmodifiable(_plans);
+
+  @override
+  Future<void> close() async {}
+}
+
+// ---------------------------------------------------------------------------
+// Media
+// ---------------------------------------------------------------------------
+
+class FakeAudioSource implements AudioSource {
+  FakeAudioSource(this.id);
+
+  @override
+  final String id;
+  bool closed = false;
+
+  @override
+  Future<void> close() async => closed = true;
+}
+
+class FakeRemoteAudioTrack implements RemoteAudioTrack {
+  FakeRemoteAudioTrack({required this.id, required this.peerId});
+
+  @override
+  final String id;
+  @override
+  final PeerId peerId;
+  double volume = 1.0;
+
+  @override
+  Future<void> setVolume(double level) async => volume = level;
+}
+
+/// Fake-сессия с симуляцией сети: задержка, потери и обрыв.
+class FakeMediaSession implements MediaSession {
+  FakeMediaSession({
+    required this.peerId,
+    this.latency = Duration.zero,
+    this.loss = 0,
+  });
+
+  @override
+  final PeerId peerId;
+
+  Duration latency;
+  double loss;
+  bool direct = true;
+
+  final List<AudioProfile> profiles = <AudioProfile>[];
+  final List<String> calls = <String>[];
+  final List<RemoteAudioTrack> tracks = <RemoteAudioTrack>[];
+  final StreamController<MediaSessionState> _states =
+      StreamController<MediaSessionState>.broadcast();
+  final StreamController<RemoteAudioTrack> _tracks =
+      StreamController<RemoteAudioTrack>.broadcast();
+
+  MediaSessionState _state = MediaSessionState.connecting;
+  MediaStats? _stats;
+  AudioSource? source;
+  bool closed = false;
+  int openCount = 0;
+
+  @override
+  MediaSessionState get state => _state;
+
+  @override
+  Stream<RemoteAudioTrack> get remoteTracks => _tracks.stream;
+
+  @override
+  Stream<MediaSessionState> get states => _states.stream;
+
+  void setState(MediaSessionState state) {
+    _state = state;
+    if (!_states.isClosed) _states.add(state);
+  }
+
+  void setStats(MediaStats stats) => _stats = stats;
+
+  void emitTrack(RemoteAudioTrack track) {
+    tracks.add(track);
+    if (!_tracks.isClosed) _tracks.add(track);
+  }
+
+  /// Обрыв линка: сессия уходит в reconnecting.
+  void dropLink() {
+    setState(MediaSessionState.reconnecting);
+  }
+
+  @override
+  Future<Result<void, MediaError>> publishMicrophone(AudioSource source) async {
+    if (closed) return const Err(MediaClosed());
+    this.source = source;
+    calls.add('publishMicrophone');
+    await Future<void>.delayed(latency);
+    setState(MediaSessionState.active);
+    return const Ok(null);
+  }
+
+  @override
+  Future<Result<void, MediaError>> stopMicrophone() async {
+    if (closed) return const Err(MediaClosed());
+    source = null;
+    calls.add('stopMicrophone');
+    return const Ok(null);
+  }
+
+  @override
+  Future<Result<void, MediaError>> applyProfile(AudioProfile profile) async {
+    if (closed) return const Err(MediaClosed());
+    profiles.add(profile);
+    calls.add('applyProfile:${profile.maxBitrateKbps}');
+    await Future<void>.delayed(latency);
+    return const Ok(null);
+  }
+
+  @override
+  Future<MediaStats?> stats() async => _stats;
+
+  @override
+  Future<void> close() async {
+    closed = true;
+    setState(MediaSessionState.closed);
+    await _states.close();
+    await _tracks.close();
+  }
+}
+
+class FakeMediaSessions implements MediaSessions {
+  FakeMediaSessions({this.latency = Duration.zero});
+
+  Duration latency;
+  final Map<PeerId, FakeMediaSession> opened = <PeerId, FakeMediaSession>{};
+  final Set<PeerId> relayOnly = <PeerId>{};
+  final List<PeerId> opens = <PeerId>[];
+  bool closed = false;
+
+  @override
+  MediaSession? sessionFor(PeerId peerId) => opened[peerId];
+
+  @override
+  Future<Result<MediaSession, MediaError>> open(PeerId peerId) async {
+    if (closed) return const Err(MediaClosed());
+    opens.add(peerId);
+    if (relayOnly.contains(peerId)) {
+      return Err(MediaNoDirectLink(peerId));
+    }
+    final existing = opened[peerId];
+    if (existing != null && !existing.closed) {
+      return Ok(existing);
+    }
+    await Future<void>.delayed(latency);
+    final session = FakeMediaSession(peerId: peerId, latency: latency)
+      ..openCount = (existing?.openCount ?? 0) + 1;
+    opened[peerId] = session;
+    return Ok(session);
+  }
+
+  @override
+  Future<void> close() async {
+    closed = true;
+    for (final session in opened.values) {
+      await session.close();
+    }
+    opened.clear();
+  }
+}
+
+class FakeMediaControlChannel implements MediaControlChannel {
+  final List<(PeerId, MediaControlSignal)> sent =
+      <(PeerId, MediaControlSignal)>[];
+  final StreamController<IncomingMediaControl> _incoming =
+      StreamController<IncomingMediaControl>.broadcast();
+  bool closed = false;
+
+  @override
+  Stream<IncomingMediaControl> get incoming => _incoming.stream;
+
+  @override
+  Future<Result<void, MediaError>> send(
+    PeerId peerId,
+    MediaControlSignal signal,
+  ) async {
+    if (closed) return const Err(MediaClosed());
+    sent.add((peerId, signal));
+    return const Ok(null);
+  }
+
+  void emit(PeerId from, MediaControlSignal signal) {
+    if (!_incoming.isClosed) {
+      _incoming.add(IncomingMediaControl(from: from, signal: signal));
+    }
+  }
+
+  @override
+  Future<void> close() async {
+    closed = true;
+    await _incoming.close();
+  }
+}
+
+class FakeAudioDevices implements AudioDevices {
+  FakeAudioDevices({List<AudioDevice>? devices})
+    : devices = devices ??
+          <AudioDevice>[
+            const AudioDevice(
+              id: 'default-in',
+              label: 'Default input',
+              isInput: true,
+              isOutput: false,
+              isDefault: true,
+            ),
+            const AudioDevice(
+              id: 'default-out',
+              label: 'Default output',
+              isInput: false,
+              isOutput: true,
+              isDefault: true,
+            ),
+          ];
+
+  List<AudioDevice> devices;
+  String? input;
+  String? output;
+  AudioRoute route = AudioRoute.speaker;
+  bool supportsRoute = true;
+  final StreamController<List<AudioDevice>> _changes =
+      StreamController<List<AudioDevice>>.broadcast();
+  final StreamController<AudioRoute> _routes =
+      StreamController<AudioRoute>.broadcast();
+
+  @override
+  Future<List<AudioDevice>> list() async => List<AudioDevice>.of(devices);
+
+  @override
+  Future<Result<void, MediaError>> selectInput(String deviceId) async {
+    if (!devices.any((device) => device.id == deviceId && device.isInput)) {
+      return Err(MediaDeviceUnavailable(deviceId));
+    }
+    input = deviceId;
+    return const Ok(null);
+  }
+
+  @override
+  Future<Result<void, MediaError>> selectOutput(String deviceId) async {
+    if (!devices.any((device) => device.id == deviceId && device.isOutput)) {
+      return Err(MediaDeviceUnavailable(deviceId));
+    }
+    output = deviceId;
+    return const Ok(null);
+  }
+
+  @override
+  Future<Result<void, MediaError>> selectRoute(AudioRoute next) async {
+    if (!supportsRoute) {
+      return const Err(MediaNotSupported('audioRoute'));
+    }
+    route = next;
+    if (!_routes.isClosed) _routes.add(next);
+    return const Ok(null);
+  }
+
+  @override
+  Stream<List<AudioDevice>> get changes => _changes.stream;
+
+  @override
+  Stream<AudioRoute> get routeChanges => _routes.stream;
+
+  /// Тест: hot-plug устройства.
+  void plug(List<AudioDevice> next) {
+    devices = next;
+    if (!_changes.isClosed) _changes.add(List<AudioDevice>.of(next));
+  }
+
+  @override
+  Future<void> close() async {
+    await _changes.close();
+    await _routes.close();
+  }
+}
+
+class FakeAutoplayGate implements AutoplayGate {
+  FakeAutoplayGate({this.granted = true});
+
+  /// Результат разблокировки: симуляция браузера без жеста.
+  bool granted;
+  bool _unlocked = false;
+
+  @override
+  bool get unlocked => _unlocked;
+
+  @override
+  Future<Result<void, MediaError>> unlock() async {
+    if (!granted) return const Err(MediaAutoplayBlocked());
+    _unlocked = true;
+    return const Ok(null);
+  }
 
   @override
   Future<void> close() async {}
